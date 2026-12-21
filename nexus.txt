@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nexus_
 // @namespace    by_jass
-// @version      5.0
+// @version      6.1
 // @description  nexus_ ticket selector - by_jass
 // @match        *://*/*
 // @match        https://www.ticketmaster.com/*
@@ -22,14 +22,12 @@
   if (!/ticketmaster/i.test(location.hostname)) return;
 
   const CLICK_DELAY = 0;
-  const COOLDOWN = 200;
-  const ERR_COOLDOWN = 40;
-  const RESALE_RE = /(re-?sale|resold|fan[- ]to[- ]fan)/i;
-  const BLOCK_RE = /(v\.?i\.?p|platinum|premium)/i;
-  const RESERVE_SELECTOR = 'button.indexstyles__StyledButton-sc-83qv1q-0.gEflqA';
-  const TICK = 30;
-  const MIN_GAP_READY = 8;
-  const MIN_GAP_LOADING = 35;
+  const COOLDOWN = 160;
+  const ERR_COOLDOWN = 30;
+  const RESERVE_SELECTORS = ['button[data-cs-override-id="reserve-cta"]', '#offer-card-buy-button', 'button.indexstyles__StyledButton-sc-83qv1q-0.gEflqA'];
+  const TICK = 16;
+  const MIN_GAP_READY = 4;
+  const MIN_GAP_LOADING = 20;
   const DEBUG = false;
   const SIREN_SECS = 3;
   const SIREN_IGNORES_MUTE = true;
@@ -37,11 +35,16 @@
   const DONE_RE = /checkout|\/as\/authorization|\/cart\b|\/purchase/i;
 
   const MAP_ENABLED = true;
-  const SEAT_MIN = 5, SEAT_MAX = 70;
+  const OPEN_GREY = false;
   const MAX_SEATS = 8;
-  const HOLD_MS = 15000;
+  const HOLD_MS = 30000;
+  const SEC_WAIT = 320;
+  const VISIT_TTL = 4000;
+  const SEAT_AV = '[data-component="svg__seat"][data-statuses~="is-available"]';
+  const SEAT_SEL = '[data-component="svg__seat"][data-statuses~="is-selected"]';
+  const SEC_SEL = 'path[data-component="svg__section"]';
 
-  const TYPES = ['Standard Admission','General Admission','Grounds','Standard Tickets','General Admission (GA)','Reserved Seating','LAWN','PIT','PORCH','GA Left','GA Right','Accessible Seating','Wheelchair Accessible','Wheelchair Seating','Accessible / ADA Tickets','Official Platinum Tickets','VIP Tickets','VIP Packages','Premium Tickets','Premium Seating','Artist Presale','Artist Preferred Tickets','Fan Club Presale','Venue Presale','Venue Preferred Tickets','Live Nation Presale','Ticketmaster Presale','Promoter Presale','Radio Presale','Sponsor Presale','Partner Presale','Citi Cardmember Presale','Citi Cardmember Preferred Tickets','Chase Cardholder Presale','Chase Cardholder Preferred Tickets','Amex Cardmember Presale','Amex Cardmember Preferred Tickets','Verizon Presale','Verizon Preferred Tickets','Spotify Presale','Spotify Preferred Tickets','Ticketmaster Verified Fan Presale','Local Presale','Newsletter Presale','Presale Tickets','Presale Code Tickets','Companion Tickets','Group Tickets','Group of 2','Group of 3','Group of 4','Standing Room Only (SRO)','Lawn Tickets','Floor Tickets','Pit Tickets','Front Row Tickets','Club Tickets','Suite Tickets','Box Seats','Early Entry Tickets','Student Tickets','Military Tickets','Family Tickets','Senior Tickets','Season Tickets','Mobile Tickets','Digital Tickets'];
+  const TYPES = ['Standard Admission','General Admission','Grounds','Standard Tickets','General Admission (GA)','Reserved Seating','LAWN','PIT','PORCH','GA Left','GA Right','Accessible Seating','Wheelchair Accessible','Wheelchair Seating','Accessible / ADA Tickets','Official Platinum Tickets','VIP Tickets','VIP Packages','Premium Tickets','Premium Seating','Artist Presale','Artist Preferred Tickets','Fan Club Presale','Venue Presale','Venue Preferred Tickets','Live Nation Presale','Ticketmaster Presale','Promoter Presale','Radio Presale','Sponsor Presale','Partner Presale','Citi Cardmember Presale','Citi Cardmember Preferred Tickets','Chase Cardholder Presale','Chase Cardholder Preferred Tickets','Amex Cardmember Presale','Amex Cardmember Preferred Tickets','Verizon Presale','Verizon Preferred Tickets','Spotify Presale','Spotify Preferred Tickets','Ticketmaster Verified Fan Presale','Local Presale','Newsletter Presale','Presale Tickets','Presale Code Tickets','Companion Tickets','Group Tickets','Group of 2','Group of 3','Group of 4','Standing Room Only (SRO)','Lawn Tickets','Floor Tickets','Pit Tickets','Front Row Tickets','Club Tickets','Suite Tickets','Box Seats','Early Entry Tickets','Student Tickets','Military Tickets','Family Tickets','Senior Tickets','Season Tickets','Mobile Tickets','Digital Tickets','Verified Resale Tickets'];
 
   const DEFAULTS = { type: 'all', section: 'all', row: 'all', seat: 'all', price: 'all', qty: '2' };
   const FIELDS = [
@@ -74,7 +77,6 @@
     try { const hb = JSON.parse(GM_getValue('nexus_hb_' + TAB, 'null')); if (hb && hb.inst !== INST && hb.ts > 0 && Date.now() - hb.ts < 1300) TAB = null; } catch (e) {}
   }
   if (!TAB && DONE_RE.test(location.href)) {
-
     try {
       const p = getPend(); let best = null;
       for (const id in p) {
@@ -174,7 +176,10 @@
     return 'ok';
   }
 
+  const plCache = new WeakMap();
   function parseListing(el) {
+    const now = Date.now(), pc = plCache.get(el);
+    if (pc && now - pc.ts < 250) return pc.v;
     const text = el.innerText || '';
     const low = text.toLowerCase();
     const sec = (text.match(/\bsec(?:tion)?\b\.?\s*([a-z0-9]+)/i) || text.match(/\b(pit|lawn|floor|grounds?|ga\s?\w*)\b/i) || [])[1];
@@ -182,11 +187,13 @@
     const sm = text.match(/\bseats?\b\.?\s*(\d+)(?:\s*[-\u2013]\s*(\d+))?/i);
     const prices = [...text.matchAll(/[$£€]\s*([\d,]+(?:\.\d{1,2})?)/g)].map(m => parseFloat(m[1].replace(/,/g, '')));
     const qm = text.match(/\(x\s*(\d+)\)|\b(\d+)\s*tickets?\b/i);
-    return {
+    const v = {
       low, sec: sec ? sec.toLowerCase() : null, row: row ? row.toLowerCase() : null,
       seatLo: sm ? +sm[1] : null, seatHi: sm ? +(sm[2] || sm[1]) : null,
-      prices, qty: qm ? +(qm[1] || qm[2]) : null
+      prices, qty: qm ? +(qm[1] || qm[2]) : null, first: (text.split('\n')[0] || '').trim().slice(0, 22)
     };
+    plCache.set(el, { ts: now, v });
+    return v;
   }
   function typeOk(low) {
     if (isAll(S.type)) return true;
@@ -197,58 +204,9 @@
     });
   }
 
-  const HAS_PRICE = /[$£€]\s*\d/;
   const PRICE_RE = /(?:[A-Z]{1,3})?[$£€]\s*[\d,]+(?:[.,]\d{1,2})?/g;
-  const priceCount = t => (t.match(PRICE_RE) || []).length;
-  const CLS_RESALE = /(^|[^a-z])resale|resold|verified[-_]?resale/;
-  const ATTRS = ['aria-label', 'title', 'alt', 'data-bdd', 'data-testid', 'data-test', 'id'];
-  function attrText(root) {
-    let attrs = '', cls = '';
-    const list = [root].concat([...root.querySelectorAll('*')].slice(0, 200));
-    for (const n of list) {
-      for (const a of ATTRS) { const v = n.getAttribute(a); if (v) attrs += ' ' + v; }
-      const c = n.getAttribute('class'); if (c) cls += ' ' + c;
-    }
-    return { attrs: attrs.toLowerCase(), cls: cls.toLowerCase() };
-  }
-  function headerReason(row) {
-    let el = row;
-    for (let lvl = 0; lvl < 4 && el && el !== document.body; lvl++, el = el.parentElement) {
-      for (let sib = el.previousElementSibling, hops = 0; sib && hops < 40; sib = sib.previousElementSibling, hops++) {
-        const t = (sib.innerText || '').trim();
-        if (!t || HAS_PRICE.test(t) || t.length > 80) continue;
-        const low = t.toLowerCase();
-        if (RESALE_RE.test(low)) return 'resale';
-        if (BLOCK_RE.test(low)) return 'vip_platinum_premium';
-        return '';
-      }
-    }
-    return '';
-  }
-  const brCache = new WeakMap();
-  function blockedReason(el, fresh) {
-    const now = Date.now(), c = brCache.get(el);
-    if (!fresh && c && now - c.ts < 400) return c.r;
-    let blk = el; const n = priceCount(el.innerText || '');
-    for (let i = 0; i < 4; i++) {
-      const p = blk.parentElement;
-      if (!p || p === document.body) break;
-      const t = p.innerText || '';
-      if (t.length > 500 || priceCount(t) !== n) break;
-      blk = p;
-    }
-    const txt = ((blk.innerText || '') + ' ' + (blk.textContent || '')).toLowerCase();
-    const at = attrText(blk);
-    let r = '';
-    if (RESALE_RE.test(txt) || RESALE_RE.test(at.attrs) || CLS_RESALE.test(at.cls)) r = 'resale';
-    else if (BLOCK_RE.test(txt) || BLOCK_RE.test(at.attrs)) r = 'vip_platinum_premium';
-    else r = headerReason(blk);
-    brCache.set(el, { ts: now, r });
-    return r;
-  }
+
   function reject(el, info) {
-    const bl = blockedReason(el, false);
-    if (bl) return bl;
     if (!typeOk(info.low)) return 'type';
     if (!isAll(S.section)) {
       const cands = info.sec ? [info.sec] : (info.low.match(/[a-z0-9]+/g) || []);
@@ -269,7 +227,7 @@
   let leAt = 0, leCache = [];
   function listingEls() {
     const now = Date.now();
-    if (now - leAt < 90) return leCache.filter(e => e.isConnected);
+    if (now - leAt < 40) return leCache.filter(e => e.isConnected);
     leAt = now;
     const rows = new Set(), seenP = new Set();
     const rootEl = document.body || document.documentElement;
@@ -308,14 +266,14 @@
     return a.n >= MAX_TRIES;
   }
   function noteTry(key) { const a = attempts.get(key) || { n: 0, ts: 0 }; a.n++; a.ts = Date.now(); attempts.set(key, a); }
-  function clearAttempts() { attempts.clear(); announced.clear(); verdicts.clear(); }
+  function clearAttempts() { attempts.clear(); announced.clear(); verdicts.clear(); visited.clear(); }
   function checkBan(key) {
     if (!banned(key)) return false;
     if (!announced.has(key)) { announced.add(key); emit('ban'); }
     return true;
   }
 
-  const REASON_TAG = { resale: 'resale_guard', type: 'type_match', vip_platinum_premium: 'type_match', section: 'sec_parse', row: 'row_parse', seat: 'seat_parse', price: 'price_range', retry_limit: 'retry_guard' };
+  const REASON_TAG = { type: 'type_match', section: 'sec_parse', row: 'row_parse', seat: 'seat_parse', price: 'price_range', retry_limit: 'retry_guard' };
   const verdicts = new Map();
   let lastDbg = 0, lastPool = '';
   function bestCandidate() {
@@ -333,16 +291,16 @@
       }
       const key = 'L|' + [info.sec, info.row, info.prices[0], info.qty].join('|');
       if (!why && checkBan(key)) why = 'retry_limit';
-      const label = ((el.innerText || '').split('\n')[0] || '').trim().slice(0, 22) + ' $' + (info.prices[0] || '?');
       const verdict = why || 'ok';
       if (verdicts.get(key) !== verdict) {
         if (verdicts.size > 300) verdicts.clear();
         verdicts.set(key, verdict);
+        const label = info.first + ' $' + (info.prices[0] || '?');
         log(why ? (why.indexOf('qty_') === 0 ? 'qty_rank' : (REASON_TAG[why] || 'pool')) : 'pool', label + ' -> ' + verdict, why ? 'scan' : 'hit');
       }
       if (!why) okN++;
       if (DEBUG) dbg.push({ sec: info.sec, row: info.row, price: info.prices.join('/'), qty: info.qty, result: verdict });
-      if (!why && rank < bestRank) { best = { el, info, key, label }; bestRank = rank; }
+      if (!why && rank < bestRank) { best = { el, info, key, label: info.first + ' $' + (info.prices[0] || '?') }; bestRank = rank; if (rank === 0) break; }
     }
     const pool = seen + '/' + okN;
     if (pool !== lastPool) { lastPool = pool; log('pool', 'rows=' + seen + '_ok=' + okN, 'cfg'); }
@@ -383,148 +341,86 @@
     if (h >= 28 && h < 70) return 'gold';
     return 'other';
   }
-  const colCache = new WeakMap();
-  function elColorFull(el) {
-    const par = el.parentNode && el.parentNode.getAttribute ? (el.parentNode.getAttribute('class') || '') : '';
-    const sig = (el.getAttribute('class') || '') + '|' + (el.getAttribute('fill') || '') + '|' + (el.getAttribute('style') || '') + '|' + par;
-    const c = colCache.get(el);
-    if (c && c.sig === sig) return c;
-    let k = 'none';
+  function elColor(el) {
     try {
       const cs = getComputedStyle(el);
-      k = colorClass(parseRGB(el instanceof SVGElement ? cs.fill : cs.backgroundColor));
-    } catch (e) {}
-    const e = { sig, k, base: c ? c.base : k };
-    colCache.set(el, e);
-    return e;
-  }
-  const elColor = el => elColorFull(el).k;
-
-  let svgAt = 0, svgCache = [];
-  function mapSvgs() {
-    const now = Date.now();
-    if (now - svgAt < 400) return svgCache.filter(s => s.isConnected);
-    svgAt = now;
-    const out = [];
-    for (const s of document.getElementsByTagName('svg')) {
-      try {
-        const r = s.getBoundingClientRect();
-        if (r.width > 250 && r.height > 180 && s.childElementCount > 0) out.push(s);
-      } catch (e) {}
-    }
-    svgCache = out;
-    return out;
-  }
-  function collectSeats(svg) {
-    const out = [];
-    for (const el of svg.querySelectorAll('circle,ellipse,[data-component*="seat" i]')) {
-      if (el.tagName.toLowerCase() === 'g' && el.querySelector('circle')) continue;
-      out.push(el);
-    }
-    return out;
+      return colorClass(parseRGB(el instanceof SVGElement ? cs.fill : cs.backgroundColor));
+    } catch (e) { return 'none'; }
   }
 
-  function nodeInfoText(el, svg) {
-    let s = '', n = el;
-    for (let i = 0; n && n !== svg && i < 4; i++, n = n.parentElement) {
-      for (const a of n.attributes) s += ' ' + a.name + '=' + a.value;
-      const t = n.querySelector && n.querySelector(':scope > title'); if (t) s += ' ' + t.textContent;
-    }
-    return s.toLowerCase();
-  }
-  const siCache = new WeakMap();
-  function seatInfo(el, svg) {
-    let c = siCache.get(el);
+  const smCache = new WeakMap();
+  function seatMeta(el) {
+    let c = smCache.get(el);
     if (c) return c;
-    const raw = nodeInfoText(el, svg);
-    let sec = null, row = null, seat = null, txt = raw;
-    for (const m of raw.matchAll(/(?:^|\s)([a-z-]*(?:sect|row|seat)[a-z-]*)=([^\s]{1,12})(?=\s|$)/g)) {
-      const name = m[1], v = m[2];
-      if (/sect/.test(name) && !sec) sec = v;
-      else if (/row/.test(name) && !row) row = v;
-      else if (/seat/.test(name) && /^\d+$/.test(v) && seat === null) seat = +v;
+    const href = norm(el.getAttribute('href') || el.getAttribute('xlink:href'));
+    const sec = norm(el.getAttribute('data-section'));
+    const name = el.getAttribute('data-seat-name') || '';
+    const gx = el.getAttribute('data-grid-x'), gy = el.getAttribute('data-grid-y');
+    const isUse = el.tagName.toLowerCase() === 'use';
+    let cx, cy, size;
+    if (isUse) {
+      size = parseFloat(el.getAttribute('width')) || 20;
+      cx = (parseFloat(el.getAttribute('x')) || 0) + size / 2;
+      cy = (parseFloat(el.getAttribute('y')) || 0) + size / 2;
+    } else {
+      size = (parseFloat(el.getAttribute('r')) || 10) * 2;
+      cx = parseFloat(el.getAttribute('cx')) || 0;
+      cy = parseFloat(el.getAttribute('cy')) || 0;
     }
-    const mm = raw.match(/\bsec(?:tion)?[\s_:-]*([a-z0-9]+)/); if (!sec && mm) sec = mm[1];
-    const rr = raw.match(/\brow[\s_:-]*([a-z0-9]+)/); if (!row && rr) row = rr[1];
-    const ss = raw.match(/\bseat[\s_:-]*(\d+)/); if (seat === null && ss) seat = +ss[1];
-    c = { sec, row, seat, txt, attrAcc: /access|wheelchair|\bada\b/.test(raw) };
-    siCache.set(el, c);
+    c = {
+      sec, seat: /^\d+$/.test(name) ? +name : null,
+      row: norm(el.getAttribute('data-row') || el.getAttribute('data-row-name')) || null,
+      grid: (el.getAttribute('data-grid') || '') + '|' + (gy === null ? Math.round(cy / (size || 1)) : gy),
+      gx: gx === null ? null : +gx, cx, cy, size,
+      acc: /wheelchair|companion|access/.test(href) || /(^|-)wc$|acc|\bada\b/.test(sec)
+    };
+    smCache.set(el, c);
     return c;
   }
-  function iconish(el) {
-    const p = el.parentElement;
-    return !!(p && p.tagName.toLowerCase() === 'g' && p.querySelector(':scope > path, :scope > use, :scope > image, :scope > svg, :scope > text'));
-  }
-  const median = a => { const b = a.slice().sort((x, y) => x - y); return b.length ? b[b.length >> 1] : 0; };
 
-  let lastSec = '';
+  const SEC_WORDS = /^(sec|sect|section|suite|ste)$/;
+  function secNameOk(name) {
+    if (isAll(S.section)) return true;
+    const toks = (name.match(/[a-z0-9]+/g) || []).filter(t => !SEC_WORDS.test(t));
+    return toks.some(t => secMatch(t, S.section)) || secMatch(name.replace(/\s+/g, ''), S.section);
+  }
+
+  const visited = new Map();
   let lastSecClick = { key: '', ts: 0 };
-  let seatViewEmptyAt = 0;
+  let mapPick = null;
 
   function takeFor(L, q) {
-    if (L < q) return 0;
-    let t = q;
-    if (L - t === 1) t = L;
-    return t <= MAX_SEATS ? t : 0;
+    if (L < q || q > MAX_SEATS) return 0;
+    return q;
   }
 
-  function seatCandidate(svg, seatEls, wanted) {
-    let blueN = 0;
-    for (const el of seatEls) if (elColor(el) === 'blue') blueN++;
-    if (!blueN) return null;
-    const seats = [];
-    for (const el of seatEls) {
-      let r; try { r = el.getBoundingClientRect(); } catch (e) { continue; }
-      if (r.width < SEAT_MIN || r.width > SEAT_MAX || r.height < SEAT_MIN || r.height > SEAT_MAX) continue;
-      seats.push({ el, cx: r.left + r.width / 2, cy: r.top + r.height / 2, w: r.width, k: elColor(el) });
-    }
-    if (seats.length < 4) return null;
-    const ic = seats.map(s => iconish(s.el)), icRatio = ic.filter(Boolean).length / seats.length;
+  function seatCandidate(els, wanted) {
     const okType = { acc: accWanted(), non: nonAccWanted() };
-    seats.forEach((s, i) => {
-      s.info = seatInfo(s.el, svg);
-      s.acc = s.info.attrAcc || (ic[i] && icRatio < 0.4);
-      let ok = s.k === 'blue';
-      if (ok && (RESALE_RE.test(s.info.txt) || BLOCK_RE.test(s.info.txt) || CLS_RESALE.test(s.info.txt))) ok = false;
-      if (ok) ok = s.acc ? okType.acc : okType.non;
-      if (ok && !isAll(S.section)) { const sc = s.info.sec || lastSec; if (sc && !secMatch(sc, S.section)) ok = false; }
-      if (ok && !isAll(S.row) && s.info.row && !matchTok(s.info.row, S.row)) ok = false;
-      if (ok && !isAll(S.seat) && s.info.seat !== null && !matchTok(String(s.info.seat), S.seat)) ok = false;
-      s.ok = ok;
-    });
-
-    const sample = seats.slice(0, 80), nn = [];
-    for (const a of sample) {
-      let m = 1e9;
-      for (const b of seats) { if (a === b) continue; const d = Math.hypot(a.cx - b.cx, a.cy - b.cy); if (d < m) m = d; }
-      if (m < 1e9) nn.push(m);
-    }
-    const sp = median(nn) || 30, adj = sp * 1.7;
-
-    const labelled = seats.filter(s => s.info.row && s.info.seat !== null).length >= seats.length * 0.8;
     const groups = new Map();
-    if (labelled) {
-      for (const s of seats) { const g = (s.info.sec || '') + '|' + s.info.row; (groups.get(g) || groups.set(g, []).get(g)).push(s); }
-      for (const g of groups.values()) g.sort((a, b) => a.info.seat - b.info.seat);
-    } else {
-      const byY = seats.slice().sort((a, b) => a.cy - b.cy);
-      let cur = [], cy = null, idx = 0;
-      const flush = () => { if (cur.length) { cur.sort((a, b) => a.cx - b.cx); groups.set('r' + (idx++), cur); } cur = []; };
-      for (const s of byY) {
-        if (cy !== null && Math.abs(s.cy - cy) > s.w * 0.55) { flush(); cy = null; }
-        if (cy === null) cy = s.cy;
-        cur.push(s);
-      }
-      flush();
+    for (const el of els) {
+      const m = seatMeta(el);
+      if (!(m.acc ? okType.acc : okType.non)) continue;
+      if (!isAll(S.section) && m.sec && !secMatch(m.sec, S.section)) continue;
+      if (!isAll(S.row) && m.row && !matchTok(m.row, S.row)) continue;
+      if (!isAll(S.seat) && m.seat !== null && !matchTok(String(m.seat), S.seat)) continue;
+      const g = m.sec + '|' + m.grid;
+      let arr = groups.get(g);
+      if (!arr) { arr = []; groups.set(g, arr); }
+      arr.push({ el, m });
     }
-
+    if (!groups.size) return null;
     const runs = [];
-    for (const g of groups.values()) {
+    for (const arr of groups.values()) {
+      arr.sort((a, b) => (a.m.gx !== null && b.m.gx !== null) ? a.m.gx - b.m.gx : a.m.cx - b.m.cx);
       let run = [], prev = null;
-      for (const s of g) {
-        const near = prev && Math.hypot(prev.cx - s.cx, prev.cy - s.cy) <= adj;
-        if (s.ok && (!prev || near) && (run.length === 0 || (prev && prev.ok))) run.push(s);
-        else { if (run.length) runs.push(run); run = s.ok ? [s] : []; }
+      for (const s of arr) {
+        let near = true;
+        if (prev) {
+          if (prev.m.gx !== null && s.m.gx !== null) near = s.m.gx - prev.m.gx === 1;
+          else near = Math.hypot(prev.m.cx - s.m.cx, prev.m.cy - s.m.cy) <= Math.max(prev.m.size, s.m.size) * 2.6;
+        }
+        if (!prev || near) run.push(s);
+        else { runs.push(run); run = [s]; }
         prev = s;
       }
       if (run.length) runs.push(run);
@@ -538,68 +434,57 @@
         if (score < bestScore) { bestScore = score; best = { run, t, q: wanted[i] }; }
         break;
       }
+      if (bestScore === 0) break;
     }
     if (!best) return null;
     const pick = best.run.slice(0, best.t);
-    const f = pick[0];
-    const key = 'M|' + (f.info.sec || lastSec || '') + '|' + (f.info.row || Math.round(f.cy / 10)) + '|' + (f.info.seat !== null ? f.info.seat : Math.round(f.cx / 10)) + '|' + pick.length;
-    const label = 'seats_x' + pick.length + (f.info.row ? '_row_' + f.info.row : '') + (pick.some(s => s.acc) ? '_wc' : '');
+    const f = pick[0].m;
+    const key = 'M|' + f.sec + '|' + f.grid + '|' + (f.seat !== null ? f.seat : Math.round(f.cx)) + '|' + pick.length;
+    const label = 'seats_x' + pick.length + '_sec_' + (f.sec || '?') + (f.row ? '_row_' + f.row : '') + (pick.some(s => s.m.acc) ? '_wc' : '');
     return { kind: 'seats', seats: pick, key, label, q: best.q };
   }
 
-  function secName(el, svg) {
-    let n = el;
-    for (let i = 0; n && n !== svg && i < 4; i++, n = n.parentElement) {
-      for (const a of ['data-section-name', 'data-section', 'data-name', 'data-section-id', 'aria-label', 'id']) {
-        const v = n.getAttribute && n.getAttribute(a);
-        if (v && v.length < 40) return v.toLowerCase();
-      }
-      const t = n.querySelector && n.querySelector(':scope > title'); if (t && t.textContent) return t.textContent.trim().toLowerCase();
+  let lastZoom = 0, zoomN = 0;
+  function zoomIn() {
+    if (zoomN >= 3 || Date.now() - lastZoom < 500) return false;
+    for (const b of document.querySelectorAll('button,[role="button"]')) {
+      const t = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('data-bdd') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.textContent || '')).toLowerCase().trim();
+      if ((/zoom[-_ ]?in/.test(t) || t === '+') && visible(b) && enabled(b)) { lastZoom = Date.now(); zoomN++; b.click(); log('map', 'zoom_in', 'scan'); return true; }
     }
-    return '';
+    return false;
   }
-  function sectionCandidate(svg) {
-    const els = svg.querySelectorAll('path,polygon,rect,[data-component*="section" i]');
-    const sr = svg.getBoundingClientRect(), svgArea = sr.width * sr.height;
-    let n = 0;
-    for (const el of els) {
-      if (++n > 4000) break;
-      const e = elColorFull(el);
-      const avail = e.k === 'blue' || (e.base === 'grey' && !/^(grey|none|red|gold|green)$/.test(e.k));
-      if (!avail) continue;
-      let r; try { r = el.getBoundingClientRect(); } catch (x) { continue; }
-      if (r.width < 12 || r.height < 12 || r.width * r.height > svgArea * 0.8) continue;
-      const info = nodeInfoText(el, svg);
-      if (RESALE_RE.test(info) || BLOCK_RE.test(info) || CLS_RESALE.test(info)) continue;
-      const name = secName(el, svg);
-      if (!isAll(S.section)) {
-        const toks = (name.match(/[a-z0-9]+/g) || []).filter(t => !/^(sec|sect|section)$/.test(t));
-        if (!toks.some(t => secMatch(t, S.section))) continue;
-      }
-      const key = 'S|' + (name || Math.round((r.left + r.width / 2) / 8) + '_' + Math.round((r.top + r.height / 2) / 8));
-      if (checkBan(key)) continue;
-      return { kind: 'section', el, name, key, label: 'sec_' + (name || '?') };
+
+  function sectionCandidate() {
+    const now = Date.now();
+    let best = null, bestRank = 9, total = 0, fresh = 0;
+    for (const el of document.querySelectorAll(SEC_SEL)) {
+      const avail = /is-available/.test(el.getAttribute('data-statuses') || '');
+      if (!avail && !OPEN_GREY) continue;
+      const name = norm(el.getAttribute('data-section-name'));
+      if (!secNameOk(name)) continue;
+      total++;
+      const key = 'S|' + name;
+      const v = visited.get(key);
+      if (v && now - v < VISIT_TTL) continue;
+      fresh++;
+      const fill = norm(el.getAttribute('fill'));
+      const rank = !avail ? 2 : (fill === '#94aaec' ? 1 : 0);
+      if (rank < bestRank) { best = { kind: 'section', el, name, key, label: 'sec_' + (name || '?') }; bestRank = rank; if (rank === 0) break; }
     }
-    return null;
+    if (!best && total) visited.clear();
+    return best;
   }
+
   function mapCandidate() {
-    const svgs = mapSvgs();
-    if (!svgs.length) return null;
-    const wanted = qtyList(S.qty);
-    for (const svg of svgs) {
-      const seatEls = collectSeats(svg);
-      if (seatEls.length >= 8) {
-        const r = seatCandidate(svg, seatEls, wanted);
-        if (r) { if (!checkBan(r.key)) return r; }
-        else seatViewEmptyAt = seatViewEmptyAt || Date.now();
-        continue;
-      }
-      seatViewEmptyAt = 0;
-      const s = sectionCandidate(svg);
-      if (s) return s;
+    const els = document.querySelectorAll(SEAT_AV);
+    if (els.length) {
+      const r = seatCandidate([...els], qtyList(S.qty));
+      if (r && !checkBan(r.key)) return r;
     }
-    return null;
+    if (lastSecClick.ts && Date.now() - lastSecClick.ts < SEC_WAIT) return null;
+    return sectionCandidate();
   }
+
   function fire(el) {
     let x = 0, y = 0;
     try { const r = el.getBoundingClientRect(); x = r.left + r.width / 2; y = r.top + r.height / 2; } catch (e) {}
@@ -612,15 +497,16 @@
     el.dispatchEvent(new MouseEvent('click', o));
   }
   function anySelected() {
-    for (const svg of mapSvgs()) for (const el of collectSeats(svg)) if (elColor(el) === 'green') return true;
+    if (document.querySelector(SEAT_SEL)) return true;
+    if (mapPick) for (const e of mapPick.els) if (e.isConnected && elColor(e) === 'green') return true;
     return false;
   }
   let lastReset = 0, mapAt = 0;
   function resetMap() {
-    if (Date.now() - lastReset < 2500) return false;
+    if (Date.now() - lastReset < 1200) return false;
     for (const b of document.querySelectorAll('button,[role="button"]')) {
       const t = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('data-bdd') || '') + ' ' + (b.getAttribute('title') || '')).toLowerCase();
-      if (/(reset|zoom[-_ ]?out|back to map|full map)/.test(t) && visible(b) && enabled(b)) { lastReset = Date.now(); b.click(); log('map', 'zoom_reset', 'scan'); return true; }
+      if (/(reset|zoom[-_ ]?out|back to map|full map)/.test(t) && visible(b) && enabled(b)) { lastReset = Date.now(); zoomN = 0; b.click(); log('map', 'zoom_reset', 'scan'); return true; }
     }
     return false;
   }
@@ -630,7 +516,7 @@
   const SKIP_DLG = /sign in|log in|password|captcha|verification code|card number|cvv|are you human/;
   let lastPop = 0, mapHold = false;
   function handlePopups() {
-    if (Date.now() - lastPop < 60) return false;
+    if (Date.now() - lastPop < 40) return false;
     const dlgs = document.querySelectorAll(DLG_SEL);
     if (!dlgs.length) return false;
     for (const dlg of dlgs) {
@@ -655,8 +541,11 @@
     return false;
   }
   function findReserve() {
-    const orig = [...document.querySelectorAll(RESERVE_SELECTOR)].find(b => visible(b) && enabled(b) && /reserve tickets/i.test(b.textContent || ''));
-    if (orig) return orig;
+    for (const sel of RESERVE_SELECTORS) {
+      for (const b of document.querySelectorAll(sel)) {
+        if (visible(b) && enabled(b) && /reserve/i.test((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || ''))) return b;
+      }
+    }
     const btns = [...document.querySelectorAll('button,[role="button"]')];
     const exact = btns.find(b => visible(b) && enabled(b) && /^\s*reserve (tickets?|seats?)\s*$/i.test(b.textContent || ''));
     if (exact) return exact;
@@ -679,7 +568,7 @@
     return null;
   }
   function advanceList() {
-    if (Date.now() - lastScroll < 450) return false;
+    if (Date.now() - lastScroll < 120) return false;
     const first = listingEls().find(visible);
     if (!first) return false;
     const sc = findScroller(first);
@@ -687,7 +576,7 @@
     lastScroll = Date.now();
     const atBottom = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
     if (atBottom) { if (++bottomHits > 3) { sc.scrollTop = 0; bottomHits = 0; } }
-    else { bottomHits = 0; sc.scrollTop += Math.round(sc.clientHeight * 0.8); }
+    else { bottomHits = 0; sc.scrollTop += Math.round(sc.clientHeight * 0.9); }
     return true;
   }
 
@@ -735,7 +624,7 @@
       }
     } catch (e) {}
   }
-  let busySince = 0, rsvPending = false, rsvTries = 0, rsvTimer = 0, mapPick = null, lastRsvPress = 0;
+  let busySince = 0, rsvPending = false, rsvTries = 0, rsvTimer = 0, lastRsvPress = 0;
   function finish(ms) {
     rsvPending = false; clearTimeout(rsvTimer); rsvTimer = 0;
     setTimeout(() => { busy = false; }, ms);
@@ -747,36 +636,48 @@
     if (!active()) { rsvPending = false; busy = false; return; }
     if (handlePopups()) { status = 'dismissed_dialog'; setStatus(); finish(ERR_COOLDOWN); return; }
 
-    if (mapPick && Date.now() - mapPick.ts < 350 && !anySelected()) { rsvTimer = setTimeout(tryReserve, 5); return; }
+    if (mapPick && Date.now() - mapPick.ts < 300 && !anySelected()) { rsvTimer = setTimeout(tryReserve, 2); return; }
     const rb = findReserve();
     if (rb) {
       pendingTs = Date.now(); markPending(); persistTab();
       lastRsvPress = pendingTs;
       pressBtn(rb); status = 'reserve_sent'; emit('reserve'); setStatus();
-      if (mapPick) { mapHold = true; mapPick = null; }
+      mapHold = true;
       finish(COOLDOWN);
       return;
     }
-    if (++rsvTries < 600) rsvTimer = setTimeout(tryReserve, 4);
+    if (++rsvTries < 1000) rsvTimer = setTimeout(tryReserve, 2);
     else { status = 'reserve_not_found'; log('reserve', 'button_not_found_->_next_listing', 'err'); setStatus(); mapPick = null; finish(ERR_COOLDOWN); }
   }
   function runMap(m) {
+    if (m.kind === 'section') {
+      if (lastSecClick.ts && Date.now() - lastSecClick.ts < 20000 && resetMap()) {
+        lastSecClick = { key: '', ts: 0 };
+        busy = true; busySince = Date.now(); finish(80);
+        return;
+      }
+      let w = 0;
+      try { w = m.el.getBoundingClientRect().width; } catch (e) {}
+      if (w < 10) zoomIn();
+    }
     busy = true; busySince = Date.now();
-    noteTry(m.key);
     if (completed || doneAt) { completed = false; doneAt = 0; persistTab(); }
     if (m.kind === 'section') {
+      visited.set(m.key, Date.now());
       status = 'map_section'; setStatus();
       emit('mapsec', { label: m.label });
-      lastSec = m.name || ''; lastSecClick = { key: m.key, ts: Date.now() };
+      lastSecClick = { key: m.key, ts: Date.now() };
       fire(m.el);
-      finish(120);
+      finish(60);
       return;
     }
+    noteTry(m.key);
     status = 'map_seats'; setStatus();
     emit('mapseat', { label: m.label, q: m.q });
     ensureQty();
     for (const s of m.seats) fire(s.el);
-    mapPick = { ts: Date.now(), n: m.seats.length };
+    mapPick = { ts: Date.now(), n: m.seats.length, els: m.seats.map(s => s.el) };
+    lastSecClick = { key: '', ts: 0 };
     rsvPending = true; rsvTries = 0;
     tryReserve();
   }
@@ -793,17 +694,14 @@
     if (handlePopups()) { status = 'dismissed_dialog'; setStatus(); return; }
 
     if (mapHold) {
-      if (pendingTs && Date.now() - pendingTs < HOLD_MS && anySelected()) {
-        if (Date.now() - lastRsvPress > 2500) { const rb = findReserve(); if (rb) { lastRsvPress = Date.now(); pressBtn(rb); log('reserve', 'pressed_again_(same_seats)', 'hit'); } }
+      if (pendingTs && Date.now() - pendingTs < HOLD_MS) {
         status = 'waiting_for_checkout'; setStatus();
         return;
       }
-      mapHold = false;
+      mapHold = false; mapPick = null;
     }
     const c = bestCandidate();
     if (c) {
-      const fresh = blockedReason(c.el, true);
-      if (fresh) { log('resale_guard', c.label + ' -> blocked_' + fresh + '_(last_check)', 'err'); return; }
       busy = true; busySince = Date.now();
       noteTry(c.key);
       if (completed || doneAt) { completed = false; doneAt = 0; persistTab(); }
@@ -813,18 +711,17 @@
 
       if (!(lastPick.key === c.key && Date.now() - lastPick.ts < 4000 && findReserve())) c.el.click();
       lastPick = { key: c.key, ts: Date.now() };
+      mapPick = null;
       rsvPending = true; rsvTries = 0;
       if (CLICK_DELAY > 0) rsvTimer = setTimeout(tryReserve, CLICK_DELAY);
       else tryReserve();
       return;
     }
     if (MAP_ENABLED) {
-      let m = null;
-      if (Date.now() - mapAt >= 60) { mapAt = Date.now(); m = mapCandidate(); }
-      if (m) { seatViewEmptyAt = 0; runMap(m); return; }
-
-      if (seatViewEmptyAt && Date.now() - seatViewEmptyAt > 900 && Date.now() - lastSecClick.ts < 20000) {
-        if (resetMap()) { seatViewEmptyAt = 0; lastSecClick = { key: '', ts: 0 }; }
+      if (Date.now() - mapAt >= 25) {
+        mapAt = Date.now();
+        const m = mapCandidate();
+        if (m) { runMap(m); return; }
       }
     }
     status = advanceList() ? 'scanning_list' : 'watching'; setStatus();
@@ -840,7 +737,7 @@
   };
 
   const mo = new MutationObserver(() => { if (on || pendingTs) schedule(); });
-  mo.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'disabled', 'aria-disabled', 'fill', 'style'] });
+  mo.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'disabled', 'aria-disabled', 'fill', 'style', 'data-statuses'] });
   setInterval(scan, TICK);
 
   const host = document.createElement('div');
@@ -922,9 +819,9 @@ button:disabled{opacity:.3;cursor:not-allowed}
       row_: 1-8 | a-f | -6 | wc<br>
       seat_: 4,5 | 1-15<br>
       price_: 43 | 40-45 | -50<br>
-      quantity_: 2 | 3,2,1 | 1-5 (biggest first, never leaves 1 lonely seat)<br>
+      quantity_: 2 | 3,2,1 | 1-5 (biggest first, exact count only)<br>
       press enter to apply a value, empty = all<br>
-      resale / vip / platinum are always skipped, map = blue only<br>
+      nothing is skipped (resale, vip, platinum all get carted), map = every available seat, sections opened one by one<br>
       alt+z hides / shows this panel, &#8211; minimizes it
     </div>
   </div></div>
@@ -1098,7 +995,7 @@ button:disabled{opacity:.3;cursor:not-allowed}
   function emit(kind, d) {
     if (kind === 'config') log(d === '*' ? 'config' : (MODMAP[d] || d), d === '*' ? 'reset_to_defaults' : d + '_set_to_' + S[d], 'cfg');
     else if (kind === 'select') log('select', (d && d.label ? d.label : 'listing') + '_qty_' + qtyList(S.qty)[0], 'hit');
-    else if (kind === 'mapsec') log('map', (d && d.label ? d.label : 'section') + '_turned_blue_->_zoom', 'hit');
+    else if (kind === 'mapsec') log('map', (d && d.label ? d.label : 'section') + '_available_->_open', 'hit');
     else if (kind === 'mapseat') log('map', (d && d.label ? d.label : 'seats') + '_qty_' + (d && d.q), 'hit');
     else if (kind === 'reserve') log('reserve', 'pressed_->_waiting_for_checkout', 'hit');
     else if (kind === 'error') log('dialog_fix', 'error_popup_closed_->_keep_selecting', 'err');
@@ -1140,9 +1037,9 @@ button:disabled{opacity:.3;cursor:not-allowed}
   addEventListener('hashchange', hrefChanged);
   addEventListener('resize', () => { if (shown) place(); });
 
-  try { console.log('[nexus_] v5.0 loaded - press alt+z to show / hide the panel'); } catch (e) {}
-  log('nexus', 'v5.0_online', 'cfg');
-  log('modules', 'resale_guard type_match sec_parse row_parse seat_parse price_range qty_rank map_blue_only', 'cfg');
+  try { console.log('[nexus_] v6.1 loaded - press alt+z to show / hide the panel'); } catch (e) {}
+  log('nexus', 'v6.1_online', 'cfg');
+  log('modules', 'type_match sec_parse row_parse seat_parse price_range qty_rank map_sweep no_guards', 'cfg');
   if (shown) show();
   if (completed) status = 'task_complete';
   checkDone();
