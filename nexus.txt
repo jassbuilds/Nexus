@@ -10,7 +10,7 @@
 // @match        https://www.ticketmaster.com.au/*
 // @match        https://www.ticketmaster.de/*
 // @match        https://www.ticketmaster.fr/*
-// @noframes
+// @noframes 
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
