@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nexus_
 // @namespace    by_jass
-// @version      7.0
+// @version      8.1
 // @description  nexus_ ticket selector - by_jass
 // @match        *://*/*
 // @match        https://www.ticketmaster.com/*
@@ -15,6 +15,7 @@
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
 // @grant        unsafeWindow
+// @grant        GM_registerMenuCommand
 // @run-at       document-start
 // ==/UserScript==
 (function () {
@@ -22,32 +23,13 @@
 
   if (!/ticketmaster/i.test(location.hostname)) return;
 
-  const CLICK_DELAY = 0;
-  const COOLDOWN = 160;
-  const ERR_COOLDOWN = 30;
-  const RESERVE_SELECTORS = ['button[data-cs-override-id="reserve-cta"]', '#offer-card-buy-button', 'button.indexstyles__StyledButton-sc-83qv1q-0.gEflqA'];
-  const TICK = 16;
-  const MIN_GAP_READY = 4;
-  const MIN_GAP_LOADING = 20;
-  const DEBUG = false;
-  const SIREN_SECS = 3;
-  const SIREN_IGNORES_MUTE = true;
+  try {
+
   const PEND_TTL = 180000;
   const DONE_RE = /checkout|\/as\/authorization|\/cart\b|\/purchase/i;
   const OFF_RE = /checkout/i;
-
-  const MAP_ENABLED = true;
-  const OPEN_GREY = false;
-  const MAX_SEATS = 8;
-  const HOLD_MS = 30000;
-  const SEC_WAIT = 320;
-  const VISIT_TTL = 4000;
-  const CARD_WAIT = 900;
-  const SEAT_ANY = '[data-component="svg__seat"]';
-  const SEAT_AV = '[data-component="svg__seat"][data-statuses~="is-available"]';
-  const SEAT_SEL = '[data-component="svg__seat"][data-statuses~="is-selected"]';
-  const SEC_SEL = 'path[data-component="svg__section"]';
-  const DATA_URL_RE = /geometry|place|seat|facet|quickpick|inventory|offer|availab|manifest/i;
+  const SIREN_SECS = 3;
+  const SIREN_IGNORES_MUTE = true;
   const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
   const TYPES = ['Standard Admission','General Admission','Grounds','Standard Tickets','General Admission (GA)','Reserved Seating','LAWN','PIT','PORCH','GA Left','GA Right','Accessible Seating','Wheelchair Accessible','Wheelchair Seating','Accessible / ADA Tickets','Official Platinum Tickets','VIP Tickets','VIP Packages','Premium Tickets','Premium Seating','Artist Presale','Artist Preferred Tickets','Fan Club Presale','Venue Presale','Venue Preferred Tickets','Live Nation Presale','Ticketmaster Presale','Promoter Presale','Radio Presale','Sponsor Presale','Partner Presale','Citi Cardmember Presale','Citi Cardmember Preferred Tickets','Chase Cardholder Presale','Chase Cardholder Preferred Tickets','Amex Cardmember Presale','Amex Cardmember Preferred Tickets','Verizon Presale','Verizon Preferred Tickets','Spotify Presale','Spotify Preferred Tickets','Ticketmaster Verified Fan Presale','Local Presale','Newsletter Presale','Presale Tickets','Presale Code Tickets','Companion Tickets','Group Tickets','Group of 2','Group of 3','Group of 4','Standing Room Only (SRO)','Lawn Tickets','Floor Tickets','Pit Tickets','Front Row Tickets','Club Tickets','Suite Tickets','Box Seats','Early Entry Tickets','Student Tickets','Military Tickets','Family Tickets','Senior Tickets','Season Tickets','Mobile Tickets','Digital Tickets','Verified Resale Tickets'];
@@ -173,9 +155,6 @@
     } catch (e) { return false; }
   }
   const enabled = el => el && !el.disabled && el.getAttribute('aria-disabled') !== 'true';
-  const accWanted = () => /access|wheelchair|\bada\b/.test(norm(S.type));
-  const nonAccWanted = () => isAll(S.type) || norm(S.type).split(',').some(t => t.trim() && !/access|wheelchair|\bada\b/.test(t));
-
   function pageState() {
     const u = location.href.toLowerCase();
     if (DONE_RE.test(u)) return 'done';
@@ -185,567 +164,1295 @@
 
   const offPage = () => OFF_RE.test(location.href);
 
-  const seatById = new Map(), seatByKey = new Map();
+  const Core = (() => {
+  const forPage = o => (typeof cloneInto === 'function' ? cloneInto(o, W, { cloneFunctions: true, wrapReflectors: true }) : o);
+  const isMap = x => Object.prototype.toString.call(x) === '[object Map]';
+  const isSet = x => Object.prototype.toString.call(x) === '[object Set]';
 
-  function addSeat(id, sec, row, seat, x, y) {
-    const rec = { sec: norm(sec), row: norm(row), seat: seat == null ? null : String(seat), x, y };
-    if (!rec.row) return;
-    if (typeof id === 'string' && id.length > 3) seatById.set(id, rec);
-    if (rec.sec && rec.seat !== null && isFinite(x) && isFinite(y)) {
-      const k = rec.sec + '|' + rec.seat;
-      let a = seatByKey.get(k);
-      if (!a) { a = []; seatByKey.set(k, a); }
-      if (!a.some(o => o.row === rec.row && o.x === x && o.y === y)) a.push(rec);
-    }
-  }
-  function indexData(data) {
-    const stack = [{ n: data, parent: '', sec: '', row: '' }];
-    let steps = 0;
-    while (stack.length && steps++ < 200000) {
-      const { n, parent, sec, row } = stack.pop();
-      if (!n || typeof n !== 'object') continue;
-      if (Array.isArray(n)) { for (const c of n) if (c && typeof c === 'object') stack.push({ n: c, parent, sec, row }); continue; }
-      const s = typeof n.section === 'string' ? n.section : sec;
-      const r = typeof n.row === 'string' ? n.row : row;
-      const list = n.placesNoKeys || n.places;
-      if (Array.isArray(list) && Array.isArray(list[0]) && typeof n.name === 'string') {
-        for (const p of list) if (Array.isArray(p)) addSeat(p[0], parent, n.name, p[1], +p[2], +p[3]);
-      } else if (Array.isArray(list) && typeof list[0] === 'string' && r) {
-        for (const id of list) addSeat(id, s, r, null, NaN, NaN);
-      }
-      const name = typeof n.name === 'string' ? n.name : parent;
-      for (const k in n) if (n[k] && typeof n[k] === 'object') stack.push({ n: n[k], parent: name, sec: s, row: r });
-    }
-  }
-  function takeData(text) {
-    if (!text || text.length > 12e6 || (text[0] !== '{' && text[0] !== '[')) return;
-    try { indexData(JSON.parse(text)); } catch (e) {}
-    if (on) schedule();
-  }
-  function hookNet() {
-    try {
-      const realFetch = W.fetch;
-      if (typeof realFetch === 'function') {
-        W.fetch = function (...args) {
-          const p = realFetch.apply(this || W, args);
-          p.then(res => { if (res && res.ok && DATA_URL_RE.test(res.url || '')) res.clone().text().then(takeData, () => {}); }, () => {});
-          return p;
-        };
-      }
-    } catch (e) {}
-    try {
-      const XP = W.XMLHttpRequest.prototype, open = XP.open, send = XP.send, urls = new WeakMap();
-      XP.open = function (...args) { urls.set(this, String(args[1])); return open.apply(this, args); };
-      XP.send = function (...args) {
-        if (DATA_URL_RE.test(urls.get(this) || '')) {
-          this.addEventListener('load', () => {
-            try {
-              if (this.responseType === '' || this.responseType === 'text') takeData(this.responseText);
-              else if (this.responseType === 'json') indexData(this.response);
-            } catch (e) {}
-          });
-        }
-        return send.apply(this, args);
-      };
-    } catch (e) {}
-  }
-  if (!offPage()) hookNet();
+  const now = () => performance.now();
+  const norm = s => String(s ?? '').toUpperCase().replace(/^(SEC|SECTION|ROW|SEAT)\s+/, '').replace(/\s+/g, ' ').trim();
+  const fiberOf = el => { if (!el) return null; const k = Object.keys(el).find(k => k.startsWith('__reactFiber')); return k ? el[k] : null; };
 
-  const plCache = new WeakMap();
-  function parseListing(el) {
-    const pc = plCache.get(el);
-    if (pc && Date.now() - pc.ts < 250) return pc.v;
-    const text = el.innerText || '';
-    const low = text.toLowerCase();
-    const sec = (text.match(/\bsec(?:tion)?\b\.?\s*([a-z0-9]+)/i) || text.match(/\b(pit|lawn|floor|grounds?|ga\s?\w*)\b/i) || [])[1];
-    const row = (text.match(/\brow\b\.?\s*([a-z0-9]+)/i) || [])[1];
-    const sm = text.match(/\bseats?\b\.?\s*(\d+)(?:\s*[-\u2013]\s*(\d+))?/i);
-    const prices = [...text.matchAll(/[$£€]\s*([\d,]+(?:\.\d{1,2})?)/g)].map(m => parseFloat(m[1].replace(/,/g, '')));
-    const qm = text.match(/\(x\s*(\d+)\)|\b(\d+)\s*tickets?\b/i);
-    const v = {
-      low, sec: sec ? sec.toLowerCase() : null, row: row ? row.toLowerCase() : null,
-      seatLo: sm ? +sm[1] : null, seatHi: sm ? +(sm[2] || sm[1]) : null,
-      prices, qty: qm ? +(qm[1] || qm[2]) : null
-    };
-    plCache.set(el, { ts: Date.now(), v });
+  const BLOCKED_NAME = /resale|\bVIP\b|package|experience|hospitality|suite|meet\s*(&|and)\s*greet|\bM&G\b|lounge|club access|upgrade|parking|merch|revente|forfait|stationnement|surclassement|\bloge\b|\bsalon\b/i;
+  const PLATINUM = /platinum/i;
+  const ACCESSIBLE_ROW = /^(WC|ADA|W\/C|ACC)/;
+  const ACCESSIBLE_ATTR = /wheelchair|accessib|\bADA\b|companion|\bCOMPAN\b|WCACC|\bWC\b|mobility|hearing|vision|fauteuil|mobilite|malentendant|malvoyant|accompagnateur/i;
+
+  const plain = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const cached = re => { const m = new Map(); return t => { let v = m.get(t); if (v === undefined) { v = re.test(plain(t)); m.set(t, v); } return v; }; };
+  const isBlockedName = cached(BLOCKED_NAME), isPlatinum = cached(PLATINUM), isAccessibleText = cached(ACCESSIBLE_ATTR);
+
+  function urgently(fn) {
+    let v, err;
+    const el = document.createElement('i');
+    el.addEventListener('click', () => { try { v = fn(); } catch (e) { err = e; } });
+    el.dispatchEvent(new Event('click'));
+    if (err) throw err;
     return v;
   }
-  function typeOk(low) {
-    if (isAll(S.type)) return true;
-    return norm(S.type).split(',').map(s => s.trim()).filter(Boolean).some(t => {
-      const bare = t.replace(/\(.*?\)/g, '').trim();
-      const inner = (t.match(/\((.*?)\)/) || [])[1];
-      return low.includes(t) || (bare && low.includes(bare)) || (inner && new RegExp('\\b' + inner + '\\b').test(low));
+
+  const rowOrder = r => /^\d+$/.test(r) ? +r : r.length * 100 + (r.charCodeAt(0) - 64);
+
+  const rowMatches = (name, wanted) => !wanted.length || wanted.test(name);
+
+  const isProtected = o => !!(o && (o.passwordProtected || o.accountProtected || o.protected));
+  const labelOf = o => String(o.description || o.name || 'Offer').trim();
+  const codes = (() => {
+    const KEY = 'nexus_offers';
+    const unlocked = new Set(), refused = new Set(), fromPage = new Set();
+    let base = null, stored = {}, last = new Map(), had = false, checked = false;
+    let codeAt = -1e9, text = '', box = null, before = null;
+    try { const v = JSON.parse(sessionStorage.getItem(KEY) || '{}'); if (v.event === location.pathname) { stored = v.offers || {}; had = !!v.had; } } catch (e) {}
+
+    const mine = t => t && t.closest && t.closest('[data-nxs]');
+    const codeBox = t => t && t.tagName === 'INPUT' && /code|unlock|promo|presale|password|prevente|deverrouiller|mot de passe/i.test(plain(
+      [t.name, t.id, t.placeholder, t.getAttribute('aria-label'), t.labels && t.labels[0] && t.labels[0].textContent].join(' ')));
+    const api = { unlocked, update, tick, refuse, mentions: null, waiting: () => now() - codeAt < 30000, codeAt: () => codeAt,
+
+      active: () => had || unlocked.size > 0 || now() - codeAt < 30000,
+      needCode: () => had && checked && !unlocked.size,
+      forget: () => { had = false; save(); } };
+    window.addEventListener('input', e => {
+      if (!e.isTrusted || mine(e.target) || !codeBox(e.target)) return;
+      if (!text) { try { before = api.mentions && api.mentions(); } catch (err) {} }
+      box = e.target; text = e.target.value;
+    }, true);
+    const sent = e => { if (text && e.isTrusted && !mine(e.target)) { codeAt = now(); refused.clear(); } };
+    window.addEventListener('click', sent, true);
+    window.addEventListener('keydown', e => { if (e.key === 'Enter') sent(e); }, true);
+
+    function save() {
+      const keep = {};
+      for (const id of unlocked) if (last.get(id)) keep[id] = last.get(id).sig;
+      stored = keep;
+      try { sessionStorage.setItem(KEY, JSON.stringify({ event: location.pathname, offers: keep, had })); } catch (e) {}
+    }
+    function unlock(id) { if (!unlocked.has(id) && !refused.has(id)) { unlocked.add(id); had = true; save(); } }
+
+    function update(offers) {
+      last = offers;
+      if (!base) {
+        base = new Map(offers);
+
+        for (const [id, o] of offers) if (stored[id] !== undefined && stored[id] === o.sig) unlocked.add(id);
+        return;
+      }
+      for (const [id, o] of offers) {
+        const b = base.get(id);
+        if (b && b.sig === o.sig) continue;
+        if (b && b.protected && !o.protected) unlock(id);
+        else if (api.waiting() && (!b || b.protected)) unlock(id);
+        if (!unlocked.has(id)) base.set(id, o);
+      }
+      save();
+    }
+
+    function tick(page) {
+      if (page) {
+        for (const id of page.ids) { fromPage.add(id); if (!refused.has(id)) unlock(id); }
+        for (const id of [...unlocked]) {
+          const o = last.get(id);
+          if (page.empty ? !o || o.protected : fromPage.has(id) && o && !page.ids.has(id) && !page.unread) { unlocked.delete(id); fromPage.delete(id); }
+        }
+      }
+      if (last.size) checked = true;
+      const guess = !page || page.unread;
+      if (!api.waiting()) { if (codeAt > 0 && text) { text = ''; box = null; before = null; } return; }
+      if (!guess) return;
+      const locked = [...last].filter(([id, o]) => o.protected && !unlocked.has(id) && !refused.has(id));
+      if (!locked.length) return;
+
+      if (api.mentions && before) {
+        let m = null;
+        try { m = api.mentions(); } catch (e) {}
+        if (m) {
+          const fresh = locked.filter(([id]) => (m.named.has(id) && !before.named.has(id)));
+          const plain = locked.filter(([id]) => (m.plain.has(id) && !before.plain.has(id)));
+          for (const [id] of fresh) unlock(id);
+          if (plain.length && plain.length < locked.length) for (const [id] of plain) unlock(id);
+        }
+      }
+
+      const flat = t => plain(t).toLowerCase().replace(/[^a-z0-9]/g, '');
+      const c = flat(text);
+      if (c.length >= 4 && now() - codeAt > 1200) {
+        const near = box && box.isConnected && box.closest('form, [role="dialog"], section, div');
+        const wrong = box && box.isConnected && (box.getAttribute('aria-invalid') === 'true' ||
+          /invalid|incorrect|not valid|not recogni|expired|wrong|try again|doesn.t match|no (offers|tickets)|invalide|expire|errone|reessayer|aucun/i.test(plain((near && near.parentElement || near || {}).textContent)));
+        if (!wrong) for (const [id, o] of locked) if (flat(o.label).includes(c)) unlock(id);
+      }
+    }
+
+    function refuse(ids) { for (const id of ids) if (unlocked.delete(id)) refused.add(id); save(); }
+    return api;
+  })();
+
+  const flagsOf = o => Object.keys(o || {}).filter(k => typeof o[k] === 'boolean').sort().map(k => k + (o[k] ? 1 : 0)).join();
+  const sigText = o => {
+    let h = 0;
+    const t = Object.keys(o || {}).filter(k => typeof o[k] === 'string').sort().map(k => k + o[k]).join('|');
+    for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0;
+    return flagsOf(o) + '~' + h;
+  };
+
+  const usable = (o, f) => {
+    const code = codes.unlocked.has(o.offerId);
+    if (f && f.only) return f.only !== 'normal' ? code : !code && !isProtected(o);
+    return code || !isProtected(o);
+  };
+  const deals = f => ({ ...f, only: 'deal', asCode: { ...f, only: 'code' }, asNormal: { ...f, only: 'normal' } });
+  function qtyFits(o, qty) {
+    const l = o.limit;
+    if (!l) return true;
+    return !(l.exact > 0 && qty !== l.exact) && !(l.min > 0 && qty < l.min) && !(l.max > 0 && qty > l.max) && !(l.multiples > 1 && qty % l.multiples);
+  }
+
+  function collector(f, avoid) {
+    const all = [];
+    let best = null;
+    const byRow = f.sort === 'row';
+    return {
+      add(run, sec, row, rowIdx, idOf, make) {
+        for (let i = 0; i + f.qty <= run.length; i++) {
+          let total = 0;
+          for (let j = i; j < i + f.qty; j++) total += run[j].price;
+          if (avoid) {
+            if (best) {
+              const d = byRow ? rowIdx - best.rowIdx || total - best.total : total - best.total || rowIdx - best.rowIdx;
+              if (d >= 0) continue;
+            }
+            if (avoid.skip.size || avoid.key) {
+              let bad = false, key = '';
+              for (let j = i; j < i + f.qty; j++) { const id = idOf(run[j]); if (avoid.skip.has(id)) { bad = true; break; } key += (j > i ? ',' : '') + id; }
+              if (bad || key === avoid.key) continue;
+            }
+          }
+          const g = { sec, row, seats: run.slice(i, i + f.qty).map(make), total, each: total / f.qty, rowIdx };
+          if (avoid) best = g; else all.push(g);
+        }
+      },
+      result: () => avoid ? (best ? [best] : []) : sortGroups(all, f)
+    };
+  }
+
+  function sortGroups(groups, f) {
+    return groups.sort(f.sort === 'row'
+      ? (a, b) => a.rowIdx - b.rowIdx || a.total - b.total
+      : (a, b) => a.total - b.total || a.rowIdx - b.rowIdx);
+  }
+
+  const classic = (() => {
+    let SIM = null, REDUX = null;
+
+    function findSIM() {
+      for (const k of Object.keys(W)) {
+        if (!/^webpackChunk|^webpackJsonp/.test(k)) continue;
+        let req = null;
+        try { W[k].push([[Symbol('nxs')], {}, r => { req = r; }]); } catch (e) { continue; }
+        if (!req || !req.m) continue;
+        for (const id of Object.keys(req.m)) {
+          let src;
+          try { src = Function.prototype.toString.call(req.m[id]); } catch (e) { continue; }
+          if (!src.includes('SEAT_CLICK')) continue;
+          let ex;
+          try { ex = req(id); } catch (e) { continue; }
+          for (const v of Object.values(ex || {})) {
+            if (v && v.actions && v.actions.map && v.actions.map.EVENTS && v.actions.map.EVENTS.SEAT_CLICK != null &&
+                typeof v.actions.map.emit === 'function' && v.stores && v.stores.map) return v;
+          }
+        }
+      }
+      return null;
+    }
+
+    function findRedux() {
+      let f = fiberOf(W.document.querySelector('#edp-map-container, [data-bdd="map-container"], [data-component="svg"], .map__svg'));
+      while (f) {
+        const v = f.memoizedProps && f.memoizedProps.value;
+        if (v && v.store && typeof v.store.getState === 'function') {
+          try { const s = v.store.getState(); if (s && s.app && s.app.events) return v.store; } catch (e) {}
+        }
+        f = f.return;
+      }
+      return null;
+    }
+
+    const geometry = () => (SIM && SIM.stores.map.data && SIM.stores.map.data.geometry) || [];
+    function offerList() {
+      try {
+        const st = REDUX.getState();
+        const ev = st.app.events[st.app.currentEventId] || Object.values(st.app.events)[0];
+        return (ev && ev.eventOfferJSON) || [];
+      } catch (e) { return []; }
+    }
+
+    function init() {
+      if (!SIM) SIM = findSIM();
+      if (!REDUX) REDUX = findRedux();
+      return ready();
+    }
+    const ready = () => !!SIM && geometry().length > 0 && !!REDUX && offerList().length > 0;
+
+    function shownPrice(o) {
+      let tax = 0;
+      for (const c of o.charges || []) if (c && c.type === 'tax' && typeof c.amount === 'number') tax += c.amount;
+      return Math.round((o.totalPrice - tax) * 100) / 100;
+    }
+
+    function allowed(o, f) {
+      if (!o || o.online === false || o.inventoryType !== 'primary' || typeof o.totalPrice !== 'number') return false;
+      const label = (o.name || '') + ' ' + (o.description || '');
+      if (isBlockedName(label)) return false;
+      if (f.noPlatinum && isPlatinum(label)) return false;
+      if (!usable(o, f) || !f.typeOk(label)) return false;
+      return true;
+    }
+
+    function seatCount() {
+      let n = 0;
+      for (const s of geometry()) for (const b of s.seatBlocks || []) for (const r of b.rows || []) n += (r.seats || []).length;
+      return n;
+    }
+
+    function search(f, avoid) {
+      const price = {};
+      for (const o of offerList()) price[o.offerId] = allowed(o, f) ? shownPrice(o) : null;
+      const found = collector(f, avoid);
+      for (const section of geometry()) {
+        for (const block of section.seatBlocks || []) {
+          for (const r of block.rows || []) {
+            const seats = r.seats || [];
+            if (!seats.length) continue;
+            const row = norm(seats[0].row || r.name);
+            const sec = norm(seats[0].section || section.name);
+            if (!rowMatches(sec, f.sections)) continue;
+            if (!rowMatches(row, f.rows)) continue;
+            const accRow = ACCESSIBLE_ROW.test(row);
+            const good = [];
+            for (const s of seats) {
+              if (!s.available || s.blocked) continue;
+              const acc = accRow || !!(s.accessibility && s.accessibility.length);
+              if (acc ? f.acc === 'no' : f.acc === 'only') continue;
+              let p = null;
+              for (const id of s.offerIds || []) { const v = price[id]; if (v != null && (p == null || v < p)) p = v; }
+              if (p == null || !f.priceOk(p) || !f.seatOk(s.seat)) continue;
+              if (!isNaN(f.min) && p < f.min) continue;
+              if (!isNaN(f.max) && p > f.max) continue;
+              good.push({ s, price: p, x: typeof s.gridX === 'number' ? s.gridX : parseInt(s.seat, 10) });
+            }
+            if (good.length < f.qty) continue;
+            good.sort((a, b) => a.x - b.x);
+            const rowIdx = rowOrder(row);
+            let from = 0;
+            for (let i = 1; i <= good.length; i++) {
+              if (i < good.length && Math.abs(good[i].x - good[i - 1].x) === 1) continue;
+              found.add(good.slice(from, i), sec, row, rowIdx, g => g.s.id, g => ({ id: g.s.id, seat: g.s.seat }));
+              from = i;
+            }
+          }
+        }
+      }
+      return found.result();
+    }
+
+    const selectedIds = () => new Set((SIM.stores.map.data && SIM.stores.map.data.selectedSeats) || []);
+    function seatById(id) {
+      for (const s of geometry()) for (const b of s.seatBlocks || []) for (const r of b.rows || []) for (const z of r.seats || []) if (z.id === id) return z;
+      return null;
+    }
+    function click(id) {
+      const seat = seatById(id);
+      if (!seat) return;
+      const u = SIM.actions.map;
+      const props = Object.assign({}, seat, { type: 'primary', isFilteredIn: true, activeSeats: [] });
+      u.emit(u.EVENTS.SEAT_CLICK, forPage(props), forPage({ props, getDomNode() { return null; } }));
+    }
+
+    function select(g) {
+      const want = g.seats.map(s => s.id);
+      const wantSet = new Set(want);
+      for (const id of selectedIds()) if (!wantSet.has(id)) click(id);
+      for (const id of want) if (!selectedIds().has(id)) click(id);
+      const sentAt = now();
+      return { sentAt, total: want.length, final: true, got: () => { const now = selectedIds(); return want.filter(id => now.has(id)).length; } };
+    }
+
+    let seenOffers = null;
+    function offers() {
+      const list = offerList();
+      if (list === seenOffers) return null;
+      seenOffers = list;
+      const m = new Map();
+      for (const o of list) if (o && o.offerId) m.set(o.offerId, { protected: isProtected(o), sig: sigText(o), label: labelOf(o), limit: o.limit });
+      return m;
+    }
+
+    let sigRefs = [null, null], sigVal = '';
+    function signature() {
+      const g = geometry(), o = offerList();
+      if (g === sigRefs[0] && o === sigRefs[1]) return sigVal;
+      let n = 0, h = 0;
+      for (const s of g) for (const b of s.seatBlocks || []) for (const r of b.rows || []) for (const z of r.seats || []) {
+        if (z.available && !z.blocked) { n++; const id = String(z.id); h = (h * 31 + id.length * 7 + id.charCodeAt(id.length - 1)) | 0; }
+      }
+      sigRefs = [g, o];
+      sigVal = n + ':' + h + ':' + o.length;
+      return sigVal;
+    }
+    const hasSelection = () => selectedIds().size > 0;
+
+    let tok = {}, tokA = null, tokB = null;
+    const dataRef = () => { const a = geometry(), b = offerList(); if (a !== tokA || b !== tokB) { tokA = a; tokB = b; tok = {}; } return tok; };
+    return { dataRef, offers, name: 'classic', init, ready, search, select, seatCount, signature, hasSelection };
+  })();
+
+  const globalPage = (() => {
+    let refs = null;
+    let cacheFor = null, placeMap = null;
+    let sigRef = null, sigVal = '';
+
+    let fiberRoot = null;
+
+    function getFiberRoot() {
+      if (fiberRoot && fiberRoot.current) return fiberRoot;
+      const anchor = W.document.querySelector('[data-component="svg__section"], [data-component="svg"], svg[class]') ||
+        W.document.getElementById('__next');
+      let x = fiberOf(anchor);
+      if (!x) return null;
+      while (x.return) x = x.return;
+      fiberRoot = x.stateNode && x.stateNode.current ? x.stateNode : null;
+      return fiberRoot;
+    }
+
+    function hookAt(f, i) {
+      let h = f.memoizedState;
+      for (let j = 0; j < i && h; j++) h = h.next;
+      return h;
+    }
+
+    function resolve(ref) {
+      const root = getFiberRoot();
+      if (!root || !ref) return null;
+      let f = root.current;
+      for (const idx of ref.path) {
+        f = f.child;
+        for (let k = 0; k < idx && f; k++) f = f.sibling;
+        if (!f) return null;
+      }
+      return f.type === ref.type ? f : null;
+    }
+
+    function liveValue(ref) {
+      const f = resolve(ref);
+      if (!f) return null;
+      const h = hookAt(f, ref.i);
+      return h && h.memoizedState;
+    }
+
+    const isRuns = c => {
+      try {
+        if (!c || typeof c !== 'object' || Array.isArray(c) || isMap(c)) return false;
+        let n = 0;
+        for (const k in c) {
+          const sec = c[k];
+          if (!sec || typeof sec !== 'object' || Array.isArray(sec) || ++n > 500) return false;
+          for (const rk in sec) {
+            const row = sec[rk];
+            if (!Array.isArray(row)) return false;
+            for (const run of row) if (Array.isArray(run) && run[0]) return !!run[0].placeId;
+          }
+        }
+        return false;
+      } catch (e) { return false; }
+    };
+
+    function find() {
+      fiberRoot = null;
+      const root = getFiberRoot();
+      if (!root) return null;
+      const out = {};
+
+      const stack = [{ x: root.current, path: [] }];
+      while (stack.length) {
+        const { x, path } = stack.pop();
+        if (x.tag === 0 || x.tag === 11 || x.tag === 15) {
+          let h = x.memoizedState, i = 0;
+          while (h && i < 60) {
+            const q = h.queue;
+            const ref = () => ({ path, type: x.type, i });
+            if (q && typeof q.lastRenderedReducer === 'function' && typeof q.dispatch === 'function') {
+              let src = '';
+              try { src = Function.prototype.toString.call(q.lastRenderedReducer); } catch (e) {}
+              if (!out.cart && src.includes('"toggleSeat"') && src.includes('"clear"')) out.cart = Object.assign(ref(), { queue: q });
+              else if (!out.listing && src.includes('"updatePairPlaceSelection"') && src.includes('"clear"')) out.listing = Object.assign(ref(), { queue: q });
+            } else {
+              const v = h.memoizedState;
+              const c = Array.isArray(v) ? v[0] : null;
+              if (!out.avail && c && c.availablePlaceIdsBySection && Array.isArray(c.places)) out.avail = ref();
+              else if (!out.runs && isRuns(c)) out.runs = ref();
+              else if (!out.unlock && c && typeof c === 'object' && 'unlockedOffers' in c && 'unlockOffers' in c) out.unlock = ref();
+              else if (!out.manifest && c && isMap(c.parsedManifest)) out.manifest = ref();
+            }
+            h = h.next; i++;
+          }
+          if (out.cart && out.avail && out.runs && out.listing && out.manifest) break;
+        }
+
+        let c = x.child, idx = 0;
+        const kids = [];
+        while (c) { kids.push({ x: c, path: path.concat(idx) }); c = c.sibling; idx++; }
+        for (let k = kids.length - 1; k >= 0; k--) stack.push(kids[k]);
+      }
+      return out.cart && out.avail ? out : null;
+    }
+
+    const alive = ref => !!resolve(ref);
+    const refsAlive = () => !!refs && alive(refs.cart) && alive(refs.avail) && (!refs.runs || alive(refs.runs)) && (!refs.manifest || alive(refs.manifest));
+
+    const cartQueue = () => { const f = resolve(refs.cart); const h = f && hookAt(f, refs.cart.i); return (h && h.queue) || refs.cart.queue; };
+    const listingQueue = () => { const f = refs.listing && resolve(refs.listing); const h = f && hookAt(f, refs.listing.i); return h && h.queue; };
+
+    function init() {
+      if (refs && !refsAlive()) { refs = null; cacheFor = null; sigRef = null; }
+
+      if (!refs || ((!refs.runs || !refs.manifest) && (now() > nextFind || availability() !== foundFor))) { nextFind = now() + 1000; refs = find() || refs; foundFor = availability(); }
+      return ready();
+    }
+    let nextFind = 0, foundFor = null;
+    const availability = () => { const v = refs && liveValue(refs.avail); return v && v[0]; };
+    const seatRuns = () => { const v = refs && refs.runs && liveValue(refs.runs); return v && v[0]; };
+    const ready = () => refsAlive() && !!availability() && (availability().places || []).length > 0;
+    const seatCount = () => (availability() && availability().places.length) || 0;
+
+    let index = new Map(), count = -1, accAt = null;
+    function places() {
+      const av = availability();
+      if (av !== cacheFor) {
+
+        const list = av.places;
+        const build = () => {
+          index = new Map(); count = list.length; accAt = new Uint8Array(count);
+          for (let i = 0; i < count; i++) { index.set(list[i].placeId, i); if (isAccessible(list[i])) accAt[i] = 1; }
+        };
+        if (count !== list.length) build();
+        placeMap = {
+          list,
+          at: id => { let i = index.get(id); if (i === undefined) return -1; if (list[i].placeId !== id) { build(); i = index.get(id); } return i; },
+          get: id => { const i = placeMap.at(id); return i < 0 ? undefined : list[i]; }
+        };
+        cacheFor = av;
+      }
+      return placeMap;
+    }
+
+    const isAccessible = p => (p.attributes || []).some(a => a.category === 'ACCESSIBLE' || isAccessibleText((a.name || '') + ' ' + (a.description || '') + ' ' + (a.category || '')));
+    const accessibleLimit = () => { const a = availability(); return (a && a.accessibleTicketLimit) || 8; };
+
+    function missingRuns(skipIds, want) {
+      const v = refs.manifest && liveValue(refs.manifest);
+      const names = v && v[0] && v[0].parsedManifest;
+      const bySec = {};
+      if (!names) return bySec;
+      const all = availability().places;
+      for (let n = 0; n < all.length; n++) {
+        const p = all[n];
+        if (p.isAvailable === false || skipIds.has(p.placeId) || !want(p, n)) continue;
+        const m = names.get(p.placeId);
+        if (!m) continue;
+        const rows = bySec[m.section] = bySec[m.section] || {};
+        (rows[m.row] = rows[m.row] || []).push({ placeId: p.placeId, seat: m.name });
+      }
+      for (const sec in bySec) for (const row in bySec[sec]) {
+        const list = bySec[sec][row].sort((a, b) => parseInt(a.seat, 10) - parseInt(b.seat, 10));
+        const runs = [];
+        for (const x of list) {
+          const last = runs.length && runs[runs.length - 1];
+          if (last && parseInt(x.seat, 10) - parseInt(last[last.length - 1].seat, 10) === 1) last.push(x);
+          else runs.push([x]);
+        }
+        bySec[sec][row] = runs;
+      }
+      return bySec;
+    }
+
+    function bestOffer(place, f) {
+      if (f.only === 'deal') {
+        if (!(place.offers || []).some(o => o && codes.unlocked.has(o.offerId))) return null;
+        const c = bestOffer(place, f.asCode), n = c && bestOffer(place, f.asNormal);
+        return c && (!n || c.price < n.price) ? c : null;
+      }
+      let best = null;
+      for (const o of place.offers || []) {
+        if (!o || !usable(o, f) || !qtyFits(o, f.qty)) continue;
+        const label = (o.description || '') + ' ' + (o.name || '');
+        if (isBlockedName(label) || !f.typeOk(label)) continue;
+        if (o.inventoryType && o.inventoryType !== 'primary') continue;
+        if (f.noPlatinum && isPlatinum(label)) continue;
+        for (const pr of o.prices || []) {
+          const p = typeof pr.calculatedPrice === 'number' ? pr.calculatedPrice : (typeof pr.displayPrice === 'number' ? pr.displayPrice / 100 : NaN);
+          if (!isNaN(p) && (!best || p < best.price || (p === best.price && codes.unlocked.has(o.offerId)))) best = { offerId: o.offerId, price: p, label: labelOf(o) };
+        }
+      }
+      return best;
+    }
+
+    const rowInfo = new Map();
+    const infoOf = k => { let v = rowInfo.get(k); if (!v) { const n = norm(k); rowInfo.set(k, v = { name: n, acc: ACCESSIBLE_ROW.test(n), idx: rowOrder(n) }); } return v; };
+    let runP = new Float64Array(256), runO = [], runS = [];
+    function quick(f, avoid) {
+      const map = places(), list = map.list, pageRuns = seatRuns() || {};
+      const deal = f.only === 'deal', code = codes.unlocked.size > 0, accLimit = accessibleLimit();
+      let noRuns = true;
+      for (const k in pageRuns) { noRuns = false; break; }
+      const qty = f.qty, byRow = f.sort === 'row', min = isNaN(f.min) ? -Infinity : f.min, max = isNaN(f.max) ? Infinity : f.max;
+      const hasSkip = avoid.skip.size > 0 || !!avoid.key;
+
+      const verdicts = new Map();
+      const judge = o => {
+        const label = (o.description || '') + ' ' + (o.name || '');
+        const un = codes.unlocked.has(o.offerId);
+        const only = f.only;
+        const ok = (un || !isProtected(o)) && !(only === 'code' && !un) && !(only === 'normal' && un) &&
+          qtyFits(o, qty) && !isBlockedName(label) && f.typeOk(label) && !(o.inventoryType && o.inventoryType !== 'primary') && !(f.noPlatinum && isPlatinum(label));
+        const v = ok ? (un ? 2 : 1) : 0;
+        verdicts.set(o.offerId, v);
+        return v;
+      };
+      let total = Infinity, rowBest = Infinity, bSec = '', bRow = null, bIdx = 0, bIds = null, bSeats = null, bOffers = null;
+
+      const visit = (runs, secKeys) => {
+        for (const secKey in runs) {
+          const sec = infoOf(secKey).name;
+          if (!rowMatches(sec, f.sections)) continue;
+          const rows = runs[secKey];
+          for (const rowKey in rows) {
+            const ri = infoOf(rowKey);
+            if (f.rows.length && !rowMatches(ri.name, f.rows)) continue;
+            const rowIdx = ri.idx;
+            if (byRow && rowIdx > rowBest) continue;
+            const rs = rows[rowKey] || [];
+            for (let a = 0; a < rs.length; a++) {
+              const run = rs[a], len = run.length;
+              if (runP.length < len) runP = new Float64Array(len * 2);
+              let have = 0;
+              for (let i = 0; i < len; i++) {
+                const at = map.at(run[i].placeId);
+                let price = Infinity, off = null;
+                if (at >= 0) {
+                  seen[at] = 1;
+                  const place = list[at], acc = ri.acc || accAt[at] === 1;
+                  if (place.isAvailable !== false && (acc ? f.acc !== 'no' && qty <= accLimit : f.acc !== 'only')) {
+                    const os = place.offers || [];
+                    let nP = Infinity, cP = Infinity, cO = null, un = false;
+                    for (let x = 0; x < os.length; x++) {
+                      const o = os[x];
+                      if (!o) continue;
+                      let v = verdicts.get(o.offerId);
+                      if (v === undefined) v = judge(o);
+                      if (v === 0) continue;
+                      const ps = o.prices || [];
+                      for (let y = 0; y < ps.length; y++) {
+                        const q = ps[y], pr = typeof q.calculatedPrice === 'number' ? q.calculatedPrice : typeof q.displayPrice === 'number' ? q.displayPrice / 100 : NaN;
+                        if (pr !== pr) continue;
+                        if (deal) { if (v === 2) { if (pr < cP) { cP = pr; cO = o; } } else if (pr < nP) nP = pr; }
+                        else if (pr < price || (pr === price && v === 2)) { price = pr; off = o; }
+                      }
+                    }
+                    if (deal && cP < nP) { price = cP; off = cO; }
+                  }
+                }
+                if (off === null || price < min || price > max || !f.priceOk(price) || !f.seatOk(run[i].seat)) { have = 0; continue; }
+                runP[i] = price; runO[i] = off;
+                if (++have < qty) continue;
+                let t = 0;
+                const from = i - qty + 1;
+                for (let j = from; j <= i; j++) t += runP[j];
+                if (byRow ? (rowIdx > rowBest || (rowIdx === rowBest && t >= total)) : (t > total || (t === total && rowIdx >= rowBest))) continue;
+                if (hasSkip) {
+                  let bad = false, key = '';
+                  for (let j = from; j <= i; j++) { const id = run[j].placeId; if (avoid.skip.has(id)) { bad = true; break; } key += (j > from ? ',' : '') + id; }
+                  if (bad || key === avoid.key) continue;
+                }
+                total = t; rowBest = rowIdx; bSec = sec; bRow = ri.name;
+                bSeats = run; bIdx = from; bOffers = runO.slice(from, i + 1);
+              }
+            }
+          }
+        }
+      };
+      const seen = new Uint8Array(list.length);
+      visit(pageRuns);
+      if (f.acc !== 'no' || code || noRuns) {
+
+        const missing = missingRuns({ has: () => false }, (pl, i) => !seen[i] && (noRuns || (f.acc !== 'no' && accAt[i] === 1) || (code && hasCode(pl))), list);
+        visit(missing);
+      }
+      let best = bSeats ? { sec: bSec, row: bRow, seats: bOffers.map((o, k) => ({ id: bSeats[bIdx + k].placeId, seat: bSeats[bIdx + k].seat, offerId: o.offerId, label: labelOf(o) })), total, each: total / qty, rowIdx: rowBest } : null;
+      const ga = gaOptions(f);
+      if (ga.length) {
+        const c = collector(f, avoid);
+        for (const g of ga) c.add(g.run, g.sec, 'GA', 1e6, x => x.id, x => ({ id: x.id, seat: '', offerId: x.offerId, label: x.label, ga: x.ga }));
+        const g = c.result()[0];
+        if (g && (!best || (byRow ? g.rowIdx - best.rowIdx || g.total - best.total : g.total - best.total || g.rowIdx - best.rowIdx) < 0)) best = g;
+      }
+      return best ? [best] : [];
+    }
+    const hasCode = pl => { for (const o of pl.offers || []) if (o && codes.unlocked.has(o.offerId)) return true; return false; };
+
+    function search(f, avoid) {
+      if (avoid) return quick(f, avoid);
+      const map = places();
+      const pageRuns = seatRuns() || {};
+      const sources = [pageRuns];
+      const code = codes.unlocked.size > 0;
+      const noRuns = !Object.keys(pageRuns).length;
+      if (f.acc !== 'no' || code || noRuns) {
+        const have = new Set();
+        for (const a in pageRuns) for (const b in pageRuns[a]) for (const run of pageRuns[a][b] || []) for (const s of run) have.add(s.placeId);
+        sources.push(missingRuns(have, p => noRuns || (f.acc !== 'no' && isAccessible(p)) || (code && (p.offers || []).some(o => o && codes.unlocked.has(o.offerId)))));
+      }
+      const accLimit = accessibleLimit();
+      const found = collector(f, avoid);
+      for (const runsBySec of sources) for (const secKey of Object.keys(runsBySec)) {
+        const sec = norm(secKey);
+        if (!rowMatches(sec, f.sections)) continue;
+        const rows = runsBySec[secKey] || {};
+        for (const rowKey of Object.keys(rows)) {
+          const row = norm(rowKey);
+          if (!rowMatches(row, f.rows)) continue;
+          const accRow = ACCESSIBLE_ROW.test(row), rowIdx = rowOrder(row);
+          for (const run of rows[rowKey] || []) {
+
+            let seg = [];
+            const flush = () => {
+              if (seg.length >= f.qty) found.add(seg, sec, row, rowIdx, x => x.placeId, x => ({ id: x.placeId, seat: x.seat, offerId: x.offerId, label: x.label }));
+              seg = [];
+            };
+            for (const s of run) {
+              const place = map.get(s.placeId);
+              let ok = !!place && place.isAvailable !== false;
+              let o = null;
+              if (ok) {
+                const acc = accRow || isAccessible(place);
+                if (acc ? f.acc === 'no' || f.qty > accLimit : f.acc === 'only') ok = false;
+              }
+              if (ok) { o = bestOffer(place, f); ok = !!o; }
+              if (ok && !isNaN(f.min) && o.price < f.min) ok = false;
+              if (ok && !isNaN(f.max) && o.price > f.max) ok = false;
+              if (ok && (!f.priceOk(o.price) || !f.seatOk(s.seat))) ok = false;
+              if (!ok) { flush(); continue; }
+              seg.push({ placeId: s.placeId, seat: s.seat, offerId: o.offerId, price: o.price, label: o.label });
+            }
+            flush();
+          }
+        }
+      }
+
+      for (const g of gaOptions(f)) found.add(g.run, g.sec, 'GA', 1e6, x => x.id, x => ({ id: x.id, seat: '', offerId: x.offerId, label: x.label, ga: x.ga }));
+      return found.result();
+    }
+
+    let seenOffers = null, known = new Map();
+    function offers() {
+      const av = availability();
+      if (!av || av === seenOffers) return null;
+      seenOffers = av;
+      const m = new Map(), info = new Map();
+      for (const o of av.offers || []) if (o && o.offerId) info.set(o.offerId, o);
+      for (const p of av.places) for (const o of p.offers || []) {
+        if (!o || m.has(o.offerId)) continue;
+        const i = info.get(o.offerId);
+        m.set(o.offerId, { protected: isProtected(o), sig: sigText(o) + '|' + sigText(i), label: labelOf(o), limit: o.limit });
+      }
+      for (const z of gaSections()) for (const o of z.offers || []) if (o && !m.has(o.offerId)) m.set(o.offerId, { protected: isProtected(o), sig: sigText(o), label: labelOf(o), limit: o.limit });
+      known = m;
+      return m;
+    }
+
+    function why(f) {
+      const c = {}, add = k => { c[k] = (c[k] || 0) + 1; };
+      const v = refs.manifest && liveValue(refs.manifest), names = v && v[0] && v[0].parsedManifest;
+      for (const p of availability().places) {
+        if (p.isAvailable === false) { add('sold'); continue; }
+        const m = names && names.get(p.placeId);
+        const acc = isAccessible(p);
+        if (acc ? f.acc === 'no' : f.acc === 'only') { add(acc ? 'wheelchair / accessible' : 'not wheelchair'); continue; }
+        if (m && !rowMatches(norm(m.section), f.sections)) { add('other section'); continue; }
+        if (m && !rowMatches(norm(m.row), f.rows)) { add('other row'); continue; }
+        if (m && !f.seatOk(m.name)) { add('other seat number'); continue; }
+        const o = bestOffer(p, f);
+        if (!o) {
+          const os = (p.offers || []).filter(Boolean), t = x => (x.description || '') + ' ' + (x.name || '');
+          add(!os.length ? 'no offer listed' :
+            os.every(x => /resale|revente/i.test(t(x)) || (x.inventoryType && x.inventoryType !== 'primary')) ? 'resale' :
+            !os.some(x => usable(x)) ? 'needs an offer code' :
+            !os.some(x => usable(x) && qtyFits(x, f.qty)) ? 'Qty not allowed by the offer' :
+            os.some(x => isBlockedName(t(x))) ? 'VIP / package' : f.noPlatinum && os.some(x => isPlatinum(t(x))) ? 'Platinum' : 'no price');
+          continue;
+        }
+        if (!f.priceOk(o.price)) { add('outside price'); continue; }
+        if (!isNaN(f.max) && o.price > f.max) { add('over Max $'); continue; }
+        add(m || !names ? 'OK but not enough side by side' : 'OK but no seat number');
+      }
+      gaOptions(f, (k, n) => { c[k] = (c[k] || 0) + n; });
+      return c;
+    }
+
+    function unlockedIds() {
+      const v = refs.unlock && liveValue(refs.unlock), o = v && v[0];
+      if (!o) return null;
+      const ids = new Set(), val = o.unlockedOffers;
+      const scan = (x, d) => {
+        if (typeof x === 'string' || typeof x === 'number') { const t = String(x).split('|')[0]; if (known.has(t)) ids.add(t); return; }
+        if (!x || typeof x !== 'object' || d > 3) return;
+        if (isMap(x) || isSet(x)) { for (const y of x) scan(y, d + 1); return; }
+        for (const k in x) { if (x[k]) { scan(k, d + 1); scan(x[k], d + 1); } }
+      };
+      scan(val, 0);
+      const empty = !val || (typeof val === 'object' && !(val.size || Object.keys(val).length));
+      return { ids, empty, unread: !empty && !ids.size };
+    }
+
+    const gaSections = () => { const x = availability().sections; return (Array.isArray(x) ? x : Object.values(x || {})).filter(z => z && z.generalAdmission); };
+    function gaOptions(f, count) {
+      const out = [];
+      for (const z of gaSections()) {
+        if (!(z.availablePlaces > 0)) continue;
+        let normal = Infinity;
+        if (f.only === 'deal') for (const x of gaOptions(f.asNormal)) if (x.sec === norm(z.name)) normal = Math.min(normal, x.run[0].price);
+        for (const o of z.offers || []) {
+          if (!o) continue;
+          const label = (o.description || '') + ' ' + (o.name || '');
+          const primary = !o.inventoryType || o.inventoryType === 'primary';
+          for (const pr of o.prices || []) {
+            const left = pr.availablePlaceCount ?? z.availablePlaces;
+            const price = typeof pr.calculatedPrice === 'number' ? pr.calculatedPrice : typeof pr.displayPrice === 'number' ? pr.displayPrice / 100 : NaN;
+            const acc = isAccessible(z);
+            const no = !primary || /resale|revente/i.test(label) ? 'General Admission resale' : !f.ga ? 'General Admission (turned off)' :
+              (acc ? f.acc === 'no' : f.acc === 'only') ? 'General Admission (wheelchair setting)' :
+              f.rows.length || !(rowMatches(norm(z.name), f.sections) || f.sections.includes('GA')) ? 'General Admission (other section / row)' :
+              !f.gaSeatFree ? 'General Admission has no seat numbers' : !f.typeOk(label + ' general admission ' + z.name) ? 'General Admission, other ticket type' : !usable(o, f) ? 'General Admission, needs an offer code' : isBlockedName(label) || (f.noPlatinum && isPlatinum(label)) ? 'General Admission VIP / Platinum' :
+              isNaN(price) || !f.priceOk(price) || (!isNaN(f.min) && price < f.min) || (!isNaN(f.max) && price > f.max) ? 'General Admission, outside your price' :
+              !qtyFits(o, f.qty) || left < f.qty || (acc && f.qty > accessibleLimit()) ? 'General Admission, fewer left or allowed than your Qty' : '';
+            if (count) { if (no) count(no, left); continue; }
+            if (no || price >= normal) continue;
+            const offerKey = pr.priceZone == null ? o.offerId : `${o.offerId}|${pr.priceZone}`;
+            out.push({ sec: norm(z.name), run: Array.from({ length: f.qty }, (_, i) => ({ id: `ga:${z.name}:${offerKey}:${i}`, offerId: o.offerId, price, label: labelOf(o), ga: { section: z.name, offerId: o.offerId, offerKey } })) });
+          }
+        }
+      }
+      return out;
+    }
+
+    function mentions() {
+      const ids = new Set(), named = new Set(), plain = new Set(), seen = new WeakSet();
+      for (const o of availability().offers || []) if (o && o.offerId) ids.add(o.offerId);
+      for (const p of availability().places.slice(0, 3000)) for (const o of p.offers || []) if (o) ids.add(o.offerId);
+      const hot = /unlock|code|passw|applied|redeem|promo/i;
+      const scan = (v, d, hit) => {
+        if (typeof v === 'string') { if (ids.has(v)) (hit ? named : plain).add(v); return; }
+        if (!v || typeof v !== 'object' || d > 4 || seen.has(v) || v.$$typeof || v.stateNode || v.nodeType) return;
+        seen.add(v);
+        const list = isMap(v) ? [...v].slice(0, 200) : isSet(v) ? [...v].slice(0, 200).map(x => ['', x]) : null;
+        if (list) { for (const [k, x] of list) { scan(k, d + 1, hit); scan(x, d + 1, hit); } return; }
+        const keys = Object.keys(v);
+        if (keys.length > 200 || v.places || v.placeId) return;
+        for (const k of keys) {
+          const h = hit || (hot.test(k) && !/protected/i.test(k));
+          if (ids.has(k) && v[k]) (h ? named : plain).add(k);
+          scan(v[k], d + 1, h);
+        }
+      };
+      const root = getFiberRoot(), st = root ? [root.current] : [];
+      while (st.length) {
+        const x = st.pop();
+        if (x.tag === 0 || x.tag === 11 || x.tag === 15) { let h = x.memoizedState; for (let i = 0; h && typeof h === 'object' && i < 60; i++, h = h.next) scan(h.memoizedState, 0, false); }
+        else if (x.tag === 10 && x.memoizedProps) scan(x.memoizedProps.value, 0, false);
+        if (x.sibling) st.push(x.sibling);
+        if (x.child) st.push(x.child);
+      }
+      return { named, plain };
+    }
+    codes.mentions = () => ready() ? mentions() : null;
+
+    function structure() {
+      const o = { parts: refs && Object.keys(refs), states: [], reducers: [] };
+      const root = getFiberRoot();
+      if (!root) return { root: false };
+      const st = [root.current], seen = new Set();
+      while (st.length) {
+        const x = st.pop();
+        if (x.tag === 0 || x.tag === 11 || x.tag === 15) {
+          let h = x.memoizedState;
+          for (let i = 0; h && typeof h === 'object' && i < 60; i++, h = h.next) {
+            const q = h.queue;
+            if (q && typeof q.lastRenderedReducer === 'function') {
+              const acts = [...new Set((Function.prototype.toString.call(q.lastRenderedReducer).match(/["'`][a-zA-Z]{4,40}["'`]/g) || []))].join(' ');
+              if (/seat|ticket|place|clear|quantity/i.test(acts) && !seen.has(acts)) { seen.add(acts); o.reducers.push(acts.slice(0, 300)); }
+            }
+            for (const v of [h.memoizedState, Array.isArray(h.memoizedState) ? h.memoizedState[0] : null]) {
+              if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+              const k = Object.keys(v).slice(0, 40).join(' ');
+              if (/place|offer|manifest|section|seat|inventory|ticket/i.test(k) && !seen.has(k) && o.states.length < 40) { seen.add(k); o.states.push(k.slice(0, 400)); }
+            }
+          }
+        }
+        if (x.sibling) st.push(x.sibling);
+        if (x.child) st.push(x.child);
+      }
+      return o;
+    }
+
+    const offerFields = () => (availability().offers || []).slice(0, 12).map(o => {
+      const c = {};
+      for (const k of Object.keys(o || {})) { const v = o[k]; c[k] = v && typeof v === 'object' ? '{' + Object.keys(v).slice(0, 8).join(' ') + '}' : typeof v === 'string' && /code|token|passw|secret/i.test(k) ? (v ? '(hidden)' : '') : typeof v === 'string' ? v.slice(0, 60) : v; }
+      return c;
     });
-  }
 
-  const PRICE_RE = /(?:[A-Z]{1,3})?[$£€]\s*[\d,]+(?:[.,]\d{1,2})?/g;
-
-  function reject(el, info) {
-    if (!typeOk(info.low)) return 'type';
-    if (!isAll(S.section)) {
-      const cands = info.sec ? [info.sec] : (info.low.match(/[a-z0-9]+/g) || []);
-      if (!cands.some(v => secMatch(v, S.section))) return 'section';
-    }
-    if (!isAll(S.row)) { if (!info.row || !matchTok(info.row, S.row)) return 'row'; }
-    if (!isAll(S.seat) && info.seatLo !== null) {
-      let hit = 0;
-      for (let q = info.seatLo; q <= info.seatHi; q++) if (matchTok(String(q), S.seat)) hit++;
-      if (!hit) return 'seat';
-    }
-    if (!isAll(S.price)) {
-      if (!info.prices.some(p => matchTok(String(p), S.price) || matchTok(String(Math.round(p)), S.price))) return 'price';
-    }
-    return '';
-  }
-
-  let leAt = 0, leCache = [];
-  function listingEls() {
-    const now = Date.now();
-    if (now - leAt < 40) return leCache.filter(e => e.isConnected);
-    leAt = now;
-    const rows = new Set(), seenP = new Set();
-    const rootEl = document.body || document.documentElement;
-    if (!rootEl) return [];
-    const tw = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
-    let n, count = 0;
-    while ((n = tw.nextNode())) {
-      if (++count > 30000) break;
-      const v = n.nodeValue;
-      if (!v || v.length > 30 || !/^\s*[A-Za-z]{0,3}[$£€]\s*\d/.test(v)) continue;
-      const el = n.parentElement;
-      if (!el || el.children.length || seenP.has(el) || el instanceof SVGElement) continue;
-      seenP.add(el);
-      let p = el.parentElement, d = 0;
-      while (p && p !== document.body && d < 8) {
-        const t = p.innerText || '';
-        if (t.length > 400) break;
-        if ((t.match(PRICE_RE) || []).length > 2) break;
-        if (t.replace(PRICE_RE, '').replace(/[^a-z]/gi, '').length >= 6) {
-          if (!p.querySelector('input,select,textarea,[role="slider"],[role="listbox"]') && visible(p)) rows.add(p);
-          break;
-        }
-        p = p.parentElement; d++;
+    function samples() {
+      const m = new Map();
+      for (const p of availability().places) for (const x of p.offers || []) {
+        if (!x) continue;
+        const k = x.offerId + '|' + labelOf(x) + '|' + flagsOf(x), e = m.get(k);
+        if (e) { e.places++; if (p.isAvailable !== false) e.available++; continue; }
+        if (m.size > 25) continue;
+        const pr = (x.prices || [])[0] || {};
+        m.set(k, { offerId: x.offerId, label: labelOf(x), flags: flagsOf(x), type: x.inventoryType, category: x.category, limit: x.limit, price: pr.calculatedPrice ?? pr.displayPrice, places: 1, available: p.isAvailable !== false ? 1 : 0 });
       }
+      return [...m.values()];
     }
-    leCache = [...rows];
-    return leCache;
-  }
 
-  const MAX_TRIES = 2, BAN_MS = 2500;
-  const attempts = new Map(), announced = new Set();
-  function banned(key) {
-    const a = attempts.get(key);
-    if (!a) return false;
-    if (Date.now() - a.ts > BAN_MS) { attempts.delete(key); announced.delete(key); return false; }
-    return a.n >= MAX_TRIES;
-  }
-  function noteTry(key) { const a = attempts.get(key) || { n: 0, ts: 0 }; a.n++; a.ts = Date.now(); attempts.set(key, a); }
-  function clearAttempts() { attempts.clear(); announced.clear(); verdicts.clear(); visited.clear(); skipLine.clear(); blockedKey = ''; }
-  function checkBan(key) {
-    if (!banned(key)) return false;
-    if (!announced.has(key)) { announced.add(key); emit('ban'); }
-    return true;
-  }
+    const cartIds = () => new Set(((cartQueue().lastRenderedState) || []).map(t => t && (t.placeId || t.id)).filter(Boolean));
 
-  const REASON_TAG = { resale: 'resale_guard', type: 'type_match', vip_platinum_premium: 'type_match', section: 'sec_parse', row: 'row_parse', seat: 'seat_parse', price: 'price_range', retry_limit: 'retry_guard' };
-  const verdicts = new Map();
-  let lastDbg = 0, lastPool = '';
-  function bestCandidate() {
-    const wanted = qtyList(S.qty);
-    let best = null, bestRank = 1e9, seen = 0, okN = 0;
-    const dbg = [];
-    for (const el of listingEls()) {
-      if (!visible(el)) continue;
-      seen++;
-      const info = parseListing(el);
-      let why = reject(el, info), rank = 0;
-      if (!why) {
-        if (info.qty === null) rank = wanted.length;
-        else { rank = wanted.indexOf(info.qty); if (rank < 0) why = 'qty_' + info.qty; }
-      }
-      const key = 'L|' + [info.sec, info.row, info.prices[0], info.qty].join('|');
-      if (!why && checkBan(key)) why = 'retry_limit';
-      const label = ((el.innerText || '').split('\n')[0] || '').trim().slice(0, 22) + ' $' + (info.prices[0] || '?');
-      const verdict = why || 'ok';
-      if (verdicts.get(key) !== verdict) {
-        if (verdicts.size > 300) verdicts.clear();
-        verdicts.set(key, verdict);
-        log(why ? (why.indexOf('qty_') === 0 ? 'qty_rank' : (REASON_TAG[why] || 'pool')) : 'pool', label + ' -> ' + verdict, why ? 'scan' : 'hit');
-      }
-      if (!why) okN++;
-      if (DEBUG) dbg.push({ sec: info.sec, row: info.row, price: info.prices.join('/'), qty: info.qty, result: verdict });
-      if (!why && rank < bestRank) { best = { el, info, key, label }; bestRank = rank; if (rank === 0) break; }
-    }
-    const pool = seen + '/' + okN;
-    if (pool !== lastPool) { lastPool = pool; log('pool', 'rows=' + seen + '_ok=' + okN, 'cfg'); }
-    if (!seen) hb('list_scan', 'waiting_for_rows');
-    if (DEBUG && dbg.length && Date.now() - lastDbg > 4000) {
-      lastDbg = Date.now();
-      console.log('[nexus_] listings seen, filters:', JSON.stringify(S));
-      console.table(dbg);
-    }
-    return best;
-  }
+    function select(g) {
+      const lq = listingQueue();
+      if (lq) lq.dispatch(forPage({ type: 'clear' }));
+      const cq = cartQueue();
+      cq.dispatch(forPage({ type: 'clear' }));
+      for (const s of g.seats) cq.dispatch(forPage(s.ga ? Object.assign({ type: 'addGaTicket' }, s.ga) : { type: 'toggleSeat', placeId: s.id, offerId: s.offerId }));
+      const sentAt = now();
 
-  function parseRGB(s) {
-    const m = String(s || '').match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+%?))?/i);
-    if (!m) return null;
-    let a = 1;
-    if (m[4] !== undefined) a = /%$/.test(m[4]) ? parseFloat(m[4]) / 100 : parseFloat(m[4]);
-    return { r: +m[1], g: +m[2], b: +m[3], a };
-  }
-  function toHSL(c) {
-    const r = c.r / 255, g = c.g / 255, b = c.b / 255;
-    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
-    let h = 0, s = 0;
-    if (d) {
-      s = d / (1 - Math.abs(2 * l - 1));
-      if (mx === r) h = ((g - b) / d + 6) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4;
-      h *= 60;
+      const ga = g.seats[0].ga;
+      const got = () => {
+        const f = resolve(refs.cart), h = f && hookAt(f, refs.cart.i), list = (h && h.memoizedState) || [];
+        let n = 0;
+        if (ga) { for (const t of list) if (t && t.type === 'ga' && t.section === ga.section && t.offerKey === ga.offerKey) n++; return n; }
+        for (const s of g.seats) for (const t of list) if (t && t.placeId === s.id && (t.offerId == null || t.offerId === s.offerId)) { n++; break; }
+        return n;
+      };
+      return { sentAt, total: g.seats.length, got };
     }
-    return { h, s, l };
-  }
-  function colorClass(c) {
-    if (!c || c.a < 0.12) return 'none';
-    const { h, s, l } = toHSL(c);
-    if (s < 0.15 || l > 0.93 || l < 0.06) return 'grey';
-    if (h >= 95 && h <= 170) return 'green';
-    if (h >= 195 && h <= 255 && l >= 0.2 && l <= 0.86) return 'blue';
-    if (h < 22 || h >= 335) return 'red';
-    if (h >= 28 && h < 70) return 'gold';
-    return 'other';
-  }
-  function elColor(el) {
-    try {
-      const cs = getComputedStyle(el);
-      return colorClass(parseRGB(el instanceof SVGElement ? cs.fill : cs.backgroundColor));
-    } catch (e) { return 'none'; }
-  }
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
-  const isSelected = el => /is-selected/.test(el.getAttribute('data-statuses') || '') || elColor(el) === 'green';
 
-  const smCache = new WeakMap();
-  function seatMeta(el) {
-    let c = smCache.get(el);
-    if (c) return c;
-    const href = norm(el.getAttribute('href') || el.getAttribute('xlink:href'));
-    const sec = norm(el.getAttribute('data-section'));
-    const name = el.getAttribute('data-seat-name') || '';
-    const gx = el.getAttribute('data-grid-x'), gy = el.getAttribute('data-grid-y');
-    const isUse = el.tagName.toLowerCase() === 'use';
-    let cx, cy, size;
-    if (isUse) {
-      size = parseFloat(el.getAttribute('width')) || 20;
-      cx = (parseFloat(el.getAttribute('x')) || 0) + size / 2;
-      cy = (parseFloat(el.getAttribute('y')) || 0) + size / 2;
-    } else {
-      size = (parseFloat(el.getAttribute('r')) || 10) * 2;
-      cx = parseFloat(el.getAttribute('cx')) || 0;
-      cy = parseFloat(el.getAttribute('cy')) || 0;
+    function signature() {
+      const av = availability();
+      const key = refs.runs && refs.manifest ? av : null;
+      if (key && key === sigRef) return sigVal;
+      let n = 0, h = 0;
+      const by = av.availablePlaceIdsBySection || {};
+      for (const k in by) for (const id of by[k] || []) { n++; h = (h * 31 + id.length * 7 + id.charCodeAt(id.length - 1)) | 0; }
+      for (const z of gaSections()) for (const o of z.offers || []) for (const pr of (o && o.prices) || []) h = (h * 31 + (z.availablePlaces | 0) * 7 + (pr.availablePlaceCount | 0) + String(o.offerId).length) | 0;
+      sigRef = key;
+      sigVal = n + ':' + h + ':' + (refs.runs ? 1 : 0) + (refs.manifest ? 1 : 0) + ':' + (av.resaleAvailablePlaceCount || 0) + ':' + (av.offers || []).length;
+      return sigVal;
     }
-    const grid = (el.getAttribute('data-grid') || '') + '|' + (gy === null ? Math.round(cy / (size || 1)) : gy);
-    c = {
-      sec, grid, line: sec + '|' + grid, seat: /^\d+$/.test(name) ? +name : null,
-      row: norm(el.getAttribute('data-row') || el.getAttribute('data-row-name')) || null,
-      gx: gx === null ? null : +gx, cx, cy, size,
-      acc: /wheelchair|companion|access/.test(href) || /(^|-)wc$|acc|\bada\b/.test(sec)
-    };
-    smCache.set(el, c);
-    return c;
-  }
+    const hasSelection = () => cartIds().size > 0;
 
-  const lineRow = new Map(), skipLine = new Set(), mine = new Set();
-  function rowOf(el, m) {
-    if (m.row) return m.row;
-    const g = el.closest('[data-row-name],[data-row]');
-    if (g) return (m.row = norm(g.getAttribute('data-row-name') || g.getAttribute('data-row')) || null);
-    for (const a of el.attributes) { const r = seatById.get(a.value); if (r) return (m.row = r.row); }
-    const list = m.seat === null ? null : seatByKey.get(m.sec + '|' + m.seat);
-    if (list) {
-      let best = null, d = Math.max(m.size, 6) * 1.2;
-      for (const r of list) { const dist = Math.hypot(r.x - m.cx, r.y - m.cy); if (dist <= d) { d = dist; best = r; } }
-      if (best) return (m.row = best.row);
-    }
-    return lineRow.get(m.line) || null;
-  }
+    const complete = () => !!(refs.runs && refs.manifest);
+    const dataRef = () => availability();
+    return { dataRef, unlockedIds, offerFields, why, structure, samples, offers, complete, accessibleLimit, name: 'global', init, ready, search, select, seatCount, signature, hasSelection };
+  })();
 
-  const SEC_WORDS = /^(sec|sect|section|suite|ste)$/;
-  function secNameOk(name) {
-    if (isAll(S.section)) return true;
-    const toks = (name.match(/[a-z0-9]+/g) || []).filter(t => !SEC_WORDS.test(t));
-    return toks.some(t => secMatch(t, S.section)) || secMatch(name.replace(/\s+/g, ''), S.section);
-  }
-  const priceOk = p => matchTok(String(p), S.price) || matchTok(String(Math.round(p)), S.price);
-
-  let cartCache = [], cartCacheAt = 0;
-  function cartSeats(maxAge) {
-    if (maxAge && Date.now() - cartCacheAt < maxAge) return cartCache;
-    cartCacheAt = Date.now(); cartCache = [];
-    const all = document.body ? (document.body.innerText || '').replace(/\s+/g, ' ') : '';
-    const a = all.search(/your tickets/i);
-    if (a < 0) return cartCache;
-    let flat = all.slice(a);
-    const b = flat.search(/subtotal/i);
-    if (b > 0) flat = flat.slice(0, b);
-    flat += ' ';
-    const seen = new Set();
-    const add = (m, sec, row, seat) => {
-      const key = (sec + '|' + row + '|' + seat).toLowerCase();
-      if (seen.has(key)) return;
-      seen.add(key);
-      const end = m.index + m[0].length;
-      const pm = flat.slice(end, end + 160).split(/\bsec(?:tion)?\b/i)[0].match(/[$£€]\s*([\d,]+(?:\.\d{1,2})?)/);
-      cartCache.push({ sec: sec.toLowerCase(), row: row.toLowerCase(), seat, key, price: pm ? parseFloat(pm[1].replace(/,/g, '')) : null });
-    };
-    for (const m of flat.matchAll(/\bsec(?:tion)?\b:? ((?:(?!row\b)[^\s]+ ){1,3}?)row\b:? ([a-z0-9]{1,6}) seats?\b:? (\d{1,5})\b/gi)) add(m, m[1].trim(), m[2], m[3]);
-    for (const m of flat.matchAll(/\bsec(?:tion)? row seats? ((?:[^\s]+ ){1,3}?)([a-z0-9]{1,6}) (\d{1,5}) (?!\d)/gi)) add(m, m[1].trim(), m[2], m[3]);
-    return cartCache;
-  }
-  function cardOk(c) {
-    if (!secNameOk(c.sec)) return false;
-    if (!isAll(S.row) && !matchTok(c.row, S.row)) return false;
-    if (!isAll(S.seat) && !matchTok(c.seat, S.seat)) return false;
-    if (!isAll(S.price) && (c.price === null || !priceOk(c.price))) return false;
-    return true;
-  }
-
-  const visited = new Map();
-  let lastSecClick = { key: '', ts: 0 };
-  let mapPick = null;
-
-  function namedSeats() {
-    const out = new Set();
-    for (const t of split(S.seat)) {
-      let m;
-      if (/^\d+$/.test(t)) out.add(+t);
-      else if ((m = t.match(/^(\d+)-(\d+)$/)) && +m[2] - +m[1] < 100) { for (let i = +m[1]; i <= +m[2]; i++) out.add(i); }
-      else return null;
-    }
-    return out;
-  }
-  function mapWanted() {
-    const q = qtyList(S.qty);
-    if (!isAll(S.seat)) {
-      const set = namedSeats();
-      if (set && set.size && set.size <= Math.min(q[0], MAX_SEATS)) return { list: [set.size], named: true };
-    }
-    return { list: q, named: false };
-  }
-
-  function seatCandidate(els) {
-    const okType = { acc: accWanted(), non: nonAccWanted() };
-    const want = mapWanted();
-    const needRow = !isAll(S.row) || !isAll(S.price);
-    const groups = new Map();
-    for (const el of els) {
-      const m = seatMeta(el);
-      if (!(m.acc ? okType.acc : okType.non)) continue;
-      if (m.sec && !secNameOk(m.sec)) continue;
-      if (!isAll(S.seat) && (m.seat === null || !matchTok(String(m.seat), S.seat))) continue;
-      if (skipLine.has(m.line)) continue;
-      const row = needRow ? rowOf(el, m) : m.row;
-      if (!isAll(S.row) && row && !matchTok(row, S.row)) continue;
-      let arr = groups.get(m.line);
-      if (!arr) { arr = []; groups.set(m.line, arr); }
-      arr.push({ el, m, row });
-    }
-    if (!groups.size) return null;
-    const runs = [];
-    for (const arr of groups.values()) {
-      arr.sort((a, b) => (a.m.gx !== null && b.m.gx !== null) ? a.m.gx - b.m.gx : a.m.cx - b.m.cx);
-      if (want.named) { runs.push(arr); continue; }
-      let run = [], prev = null;
-      for (const s of arr) {
-        let near = true;
-        if (prev) {
-          if (prev.m.gx !== null && s.m.gx !== null) near = s.m.gx - prev.m.gx === 1;
-          else near = Math.hypot(prev.m.cx - s.m.cx, prev.m.cy - s.m.cy) <= Math.max(prev.m.size, s.m.size) * 2.6;
-        }
-        if (!prev || near) run.push(s);
-        else { runs.push(run); run = [s]; }
-        prev = s;
-      }
-      if (run.length) runs.push(run);
-    }
-    let best = null, bestScore = 1e9;
-    for (const run of runs) {
-      for (let i = 0; i < want.list.length; i++) {
-        const t = want.list[i];
-        if (run.length < t || t > MAX_SEATS) continue;
-        const unknown = !isAll(S.row) && !run[0].row ? 500 : 0;
-        const score = i * 1000 + unknown + Math.min(run.length - t, 99);
-        if (score < bestScore) { bestScore = score; best = { run, t, q: t }; }
-        break;
-      }
-      if (bestScore === 0) break;
-    }
-    if (!best) return null;
-    const pick = best.run.slice(0, best.t);
-    const f = pick[0];
-    const key = 'M|' + f.m.line + '|' + (f.m.seat !== null ? f.m.seat : Math.round(f.m.cx)) + '|' + pick.length;
-    const label = 'seats_x' + pick.length + '_sec_' + (f.m.sec || '?') + (f.row ? '_row_' + f.row : '') + '_seat_' + pick.map(s => s.m.seat).join(',') + (pick.some(s => s.m.acc) ? '_wc' : '');
-    const verify = !isAll(S.price) || (!isAll(S.row) && pick.some(s => !s.row));
-    return { kind: 'seats', seats: pick, key, label, q: best.q, verify };
-  }
-
-  let lastZoom = 0, zoomN = 0;
-  function zoomIn() {
-    if (zoomN >= 3 || Date.now() - lastZoom < 500) return false;
-    for (const b of document.querySelectorAll('button,[role="button"]')) {
-      const t = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('data-bdd') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.textContent || '')).toLowerCase().trim();
-      if ((/zoom[-_ ]?in/.test(t) || t === '+') && visible(b) && enabled(b)) { lastZoom = Date.now(); zoomN++; b.click(); log('map', 'zoom_in', 'scan'); return true; }
-    }
-    return false;
-  }
-
-  function sectionCandidate() {
-    const now = Date.now();
-    let best = null, bestRank = 9, total = 0;
-    for (const el of document.querySelectorAll(SEC_SEL)) {
-      const avail = /is-available/.test(el.getAttribute('data-statuses') || '');
-      if (!avail && !OPEN_GREY) continue;
-      const name = norm(el.getAttribute('data-section-name'));
-      if (!secNameOk(name)) continue;
-      total++;
-      const key = 'S|' + name;
-      const v = visited.get(key);
-      if (v && now - v < VISIT_TTL) continue;
-      const fill = norm(el.getAttribute('fill'));
-      const rank = !avail ? 2 : (fill === '#94aaec' ? 1 : 0);
-      if (rank < bestRank) { best = { kind: 'section', el, name, key, label: 'sec_' + (name || '?') }; bestRank = rank; if (rank === 0) break; }
-    }
-    if (!best && total) visited.clear();
-    return best;
-  }
-
-  function insideTarget() {
-    if (isAll(S.section)) return false;
-    const names = new Set();
-    for (const el of document.querySelectorAll(SEC_SEL)) {
-      const n = norm(el.getAttribute('data-section-name'));
-      if (secNameOk(n)) names.add(n);
-    }
-    if (names.size > 1) return false;
-    for (const el of document.querySelectorAll(SEAT_ANY)) if (secNameOk(norm(el.getAttribute('data-section')))) return true;
-    return false;
-  }
-  function mapCandidate() {
-    const els = document.querySelectorAll(SEAT_AV);
-    if (els.length) {
-      const r = seatCandidate([...els]);
-      if (r && !checkBan(r.key)) return r;
-    }
-    if (insideTarget()) return null;
-    if (lastSecClick.ts && Date.now() - lastSecClick.ts < SEC_WAIT) return null;
-    return sectionCandidate();
-  }
-
-  function fire(el) {
-    let x = 0, y = 0;
-    try { const r = el.getBoundingClientRect(); x = r.left + r.width / 2; y = r.top + r.height / 2; } catch (e) {}
-    const o = { bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true };
-    try { el.dispatchEvent(new PointerEvent('pointerdown', o)); } catch (e) {}
-    el.dispatchEvent(new MouseEvent('mousedown', o));
-    o.buttons = 0;
-    try { el.dispatchEvent(new PointerEvent('pointerup', o)); } catch (e) {}
-    el.dispatchEvent(new MouseEvent('mouseup', o));
-    el.dispatchEvent(new MouseEvent('click', o));
-  }
-  function anySelected() {
-    if (document.querySelector(SEAT_SEL)) return true;
-    if (mapPick) for (const e of mapPick.els) if (e.isConnected && elColor(e) === 'green') return true;
-    return false;
-  }
-  let lastReset = 0, mapAt = 0;
-  function resetMap() {
-    if (Date.now() - lastReset < 1200) return false;
-    for (const b of document.querySelectorAll('button,[role="button"]')) {
-      const t = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('data-bdd') || '') + ' ' + (b.getAttribute('title') || '')).toLowerCase();
-      if (/(reset|zoom[-_ ]?out|back to map|full map)/.test(t) && visible(b) && enabled(b)) { lastReset = Date.now(); zoomN = 0; b.click(); log('map', 'zoom_reset', 'scan'); return true; }
-    }
-    return false;
-  }
-
-  const DLG_SEL = '[role="dialog"],[role="alertdialog"],[aria-modal="true"],[class*="odal"],[class*="Dialog"],[class*="Popup"]';
-  const BTN_PRIO = [/^agree\s*(&|and)\s*continue$/, /^agree$/, /^continue$/, /^(ok|okay|got it)$/, /^submit$/, /^(accept|yes|done)$/, /^(try again|dismiss|close|x|×)$/];
-  const SKIP_DLG = /sign in|log in|password|captcha|verification code|card number|cvv|are you human/;
-  let lastPop = 0, mapHold = false;
-  function handlePopups() {
-    if (Date.now() - lastPop < 40) return false;
-    const dlgs = document.querySelectorAll(DLG_SEL);
-    if (!dlgs.length) return false;
-    for (const dlg of dlgs) {
-      if (!visible(dlg)) continue;
-      const dt = norm(dlg.innerText);
-      if (!dt || SKIP_DLG.test(dt)) continue;
-      const isError = /sorry|went wrong|not available|unavailable|no longer|try again|error|couldn.t|unable|expired|sold out|something happened|single seat|left open|leave|one or more|seats? (are|is)/.test(dt);
-      let best = null, bestP = 99;
-      for (const b of dlg.querySelectorAll('button,[role="button"],a[role="button"]')) {
-        if (!visible(b)) continue;
-        const bt = norm(b.textContent || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ');
-        for (let i = 0; i < BTN_PRIO.length; i++) if (BTN_PRIO[i].test(bt) && i < bestP) { best = b; bestP = i; }
-      }
-      if (best) {
-        lastPop = Date.now(); mapHold = false;
-        best.click();
-        if (isError) emit('error');
-        emit('confirm');
-        return true;
-      }
-    }
-    return false;
-  }
-  function findReserve() {
-    for (const sel of RESERVE_SELECTORS) {
-      for (const b of document.querySelectorAll(sel)) {
-        if (visible(b) && enabled(b) && /reserve/i.test((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || ''))) return b;
-      }
-    }
-    const btns = [...document.querySelectorAll('button,[role="button"]')];
-    const exact = btns.find(b => visible(b) && enabled(b) && /^\s*reserve (tickets?|seats?)\s*$/i.test(b.textContent || ''));
-    if (exact) return exact;
-    const foot = [...document.querySelectorAll('[class*="SidePanel__StyledFooter"] button, [class*="StyledFooter"] button')]
-      .filter(b => visible(b) && enabled(b));
-    const f = foot.find(b => /reserve/i.test(b.textContent || '')) || foot.find(b => !/cancel|back|close/i.test(b.textContent || ''));
-    if (f) return f;
-    return btns.find(b => visible(b) && enabled(b) && /reserve/i.test(b.textContent || '') && !/[$£€]\s*\d/.test(b.textContent || ''));
-  }
-  function pressBtn(b) { b.click(); }
-
-  let lastScroll = 0, bottomHits = 0;
-  function findScroller(el) {
-    let p = el.parentElement;
-    while (p && p !== document.body) {
-      const st = getComputedStyle(p);
-      if (/(auto|scroll)/.test(st.overflowY) && p.scrollHeight > p.clientHeight + 20) return p;
-      p = p.parentElement;
+  let ENGINE = null;
+  function engine() {
+    if (ENGINE && ENGINE.ready() && (!ENGINE.complete || ENGINE.complete())) return ENGINE;
+    for (const e of [globalPage, classic]) {
+      try { if (e.init()) { ENGINE = e; return e; } } catch (err) {}
     }
     return null;
   }
-  function advanceList() {
-    if (Date.now() - lastScroll < 120) return false;
-    const first = listingEls().find(visible);
-    if (!first) return false;
-    const sc = findScroller(first);
-    if (!sc) return false;
-    lastScroll = Date.now();
-    const atBottom = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
-    if (atBottom) { if (++bottomHits > 3) { sc.scrollTop = 0; bottomHits = 0; } }
-    else { bottomHits = 0; sc.scrollTop += Math.round(sc.clientHeight * 0.9); }
-    return true;
+
+  return { engine, codes, urgently };
+  })();
+  const codes = Core.codes, engine = Core.engine, urgently = Core.urgently;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  const plain = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const SEATS_GONE = /no longer available|(not|aren.t|isn.t) (currently )?available|unavailable|another fan|someone else|beat you to|(just|already|been|were|was) (been )?(sold|taken|reserved|purchased)|(couldn.t|could not|unable to|can.t|cannot) (reserve|hold|get|secure) (these|those|your|the) (seat|ticket)|ne sont plus disponibles|n.est plus disponible|plus disponibles?|non disponibles?|pas disponibles?|indisponibles?|un autre (fan|admirateur|client)|quelqu.un d.autre|(deja|ete) (vendus?|pris|reserves?|achetes?)|impossible de reserver/i;
+  const STOP = /\bbots?\b|automated|unusual|suspicious|blocked|denied|forbidden|limit|maximum|too many|paused|inhabituel|suspect|automatise|bloque|refuse|interdit|limite|maximal|trop de|suspendue?|en pause|interrompue?/i;
+  const NEEDS_YOU = /captcha|verify|verification|human|robot|sign in|log ?in|password|queue|(enter|invalid|incorrect|expired|valid|need|require)[^.]{0,30}\bcode\b|verifi(er|ez|cation)|humaine?|connecter|connectez|connexion|mot de passe|file d.attente|(entrez|entrer|saisir|saisissez|invalide|incorrect|expire|valide|requis)[^.]{0,30}\bcode\b|\bcode\b[^.]{0,40}(invalide|incorrect|expire|requis)/i;
+  const ANY_ERROR = /error|went wrong|sorry|oops|problem|try again|erreur|desole|probleme|reessayer|reessayez|mal passe/i;
+  const isDrawn = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  const textOf = el => plain(el.innerText).replace(/\s+/g, ' ').trim();
+
+  function messages() {
+    return [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="alert"], dialog[open]')]
+      .filter(el => !el.closest('[data-nxs]') && isDrawn(el)).map(el => ({ el, text: textOf(el) })).filter(m => m.text);
+  }
+  function humanCheck() {
+    return [...document.querySelectorAll('iframe')].some(f => {
+      const b = f.getBoundingClientRect();
+      return b.width > 200 && b.height > 150 && getComputedStyle(f).visibility !== 'hidden' &&
+        /captcha|challenge|verif/i.test((f.src || '') + ' ' + (f.title || ''));
+    });
+  }
+
+  function closeButton(el) {
+    const box = el.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog') || el;
+    const btns = [...box.querySelectorAll('button, [role="button"]')].filter(b => isDrawn(b) && !b.disabled);
+    const named = re => btns.find(b => re.test(textOf(b)) || re.test(plain(b.getAttribute('aria-label')).trim()));
+    return named(/^(ok|okay|got it|close|dismiss|fermer|compris|d.accord|x|\u00d7)\b|^\u00d7$|^(close|fermer)/i) ||
+      named(/^(find|choose|pick|select|see|view|search)\b.*\b(other|another|new|different|more|again)\b|^(go )?back\b|^(trouver|choisir|voir|chercher|selectionner)\b.*\b(autres?|nouveaux?|plus)\b|^retour\b/i) ||
+      named(/^(try again|reessayer|reessayez)$/i);
+  }
+
+  const termsOpen = () => [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].some(d => !d.closest('[data-nxs]') &&
+    [...d.querySelectorAll('button')].some(b => /\b(accept|agree|accepter|accepte|acceptez)\b/i.test(plain(b.textContent))) && isDrawn(d));
+
+  const clock = () => performance.now();
+  const isReserve = t => /^\s*(reserve(?![a-z\u00e0-\u00ff])|r[e\u00e9]serve[rz](?![a-z\u00e0-\u00ff]))/i.test(t) && !/parking|hotel|h\u00f4tel|table|resale|upgrade|stationnement|revente/i.test(t);
+  const RESERVE_SELECTORS = [
+    'button[data-cs-override-id="reserve-cta"]',
+    '[class*="SidePanelStyledFooter"] button',
+    '[class*="SidePanel__StyledFooter"] button',
+    '#offer-card-buy-button',
+    'button'
+  ];
+  const usableBtn = b => enabled(b) && !b.closest('[data-nxs]') && !b.closest('[hidden], [aria-hidden="true"]') &&
+    (isReserve(b.textContent || '') || isReserve(b.getAttribute('aria-label') || '')) && visible(b);
+  function reserveButton() {
+    for (const sel of RESERVE_SELECTORS) for (const b of document.querySelectorAll(sel)) if (usableBtn(b)) return b;
+    return null;
+  }
+
+  let userClickAt = 0;
+  addEventListener('click', ev => {
+    if (ev.isTrusted && !(ev.target.closest && ev.target.closest('[data-nxs]'))) userClickAt = clock();
+  }, true);
+
+  let runId = 0, looping = false, busy = false, status = 'idle', lastStatusLog = '';
+  let nextTry = 0, force = false, lastReady = null, failedKey = null, errors = 0, leftover = false;
+  let startedAt = 0, askedCode = false, codeMisses = 0, cfgVer = 0, whyAt = 0;
+  const skip = new Map();
+  const alive = id => on && id === runId;
+
+  function say(s, msg, style) {
+    status = s; setStatus();
+    if (msg) log(s, msg, style || 'scan');
+  }
+  function alertUser(msg) {
+    log('attention', msg, 'err');
+    if (soundOn) [0, 180, 360].forEach(t => setTimeout(() => tick('attention' + t, 'hit'), t));
+  }
+
+  const ACC_RE = /access|wheelchair|\bada\b/;
+  function filters() {
+    const types = norm(S.type).split(',').map(t => t.trim()).filter(Boolean);
+    const anyType = isAll(S.type);
+    const accTypes = anyType ? [] : types.filter(t => ACC_RE.test(t));
+    const plainTypes = anyType ? [] : types.filter(t => !ACC_RE.test(t));
+    const typeOk = label => {
+      if (!plainTypes.length) return true;
+      const low = String(label).toLowerCase();
+      return plainTypes.some(t => {
+        const bare = t.replace(/\(.*?\)/g, '').replace(/\btickets?\b/g, '').trim();
+        return low.includes(t) || (!!bare && low.includes(bare));
+      });
+    };
+    const listOf = (tokens, test) => {
+      const list = tokens.map(t => t.toUpperCase());
+      list.test = test;
+      return list;
+    };
+    const rowTokens = isAll(S.row) ? [] : split(S.row);
+    const front = rowTokens.includes('front');
+    const rows = rowTokens.filter(t => t !== 'front' && t !== 'all');
+    const rowSpec = rows.join(',');
+    const sections = listOf(isAll(S.section) ? [] : split(S.section), name => secNameOk(norm(name)));
+    return {
+      sections,
+      rows: listOf(rows, name => matchTok(name, rowSpec)),
+      min: NaN, max: NaN,
+      priceOk: p => isAll(S.price) || matchTok(String(p), S.price) || matchTok(String(Math.round(p)), S.price),
+      seatOk: s => isAll(S.seat) || matchTok(String(s), S.seat),
+      gaSeatFree: isAll(S.seat),
+      typeOk,
+      sort: front ? 'row' : 'price',
+      noPlatinum: false,
+      ga: true,
+      acc: accTypes.length ? (plainTypes.length ? 'both' : 'only') : rows.includes('wc') ? 'both' : 'no',
+      qtys: qtyList(S.qty).filter(q => q >= 1 && q <= 8)
+    };
+  }
+  function secNameOk(name) {
+    if (isAll(S.section)) return true;
+    const toks = (name.match(/[a-z0-9]+/g) || []).filter(t => !/^(sec|sect|section|suite|ste)$/.test(t));
+    return toks.some(t => secMatch(t, S.section)) || secMatch(name.replace(/\s+/g, ''), S.section);
+  }
+
+  let cfg = null, cfgFor = -1;
+  const settings = () => { if (cfgFor !== cfgVer) { cfg = filters(); cfgFor = cfgVer; } return cfg; };
+  let cache = { ref: null, key: '', g: null, f: null };
+  const groupKey = g => g.seats.map(s => s.id).join(',');
+  const deals = f => ({ ...f, only: 'deal', asCode: { ...f, only: 'code' }, asNormal: { ...f, only: 'normal' } });
+  function prepare(e) {
+    const ref = e.dataRef();
+    let key = cfgVer + '|' + (e.complete && !e.complete() ? 0 : 1) + '|' + failedKey;
+    if (skip.size) key += '|' + [...skip.keys()].join();
+    if (codes.unlocked.size) key += '|' + [...codes.unlocked].join();
+    if (cache.ref !== ref || cache.key !== key) {
+      const base = settings();
+      let g = null, f = base;
+      for (const qty of base.qtys) {
+        f = { ...base, qty };
+        if (codes.unlocked.size) g = e.search(deals(f), { skip, key: failedKey })[0];
+        if (!g) g = e.search(f, { skip, key: failedKey })[0];
+        if (!g && failedKey) g = e.search(f, { skip, key: null })[0];
+        if (g) break;
+      }
+      cache = { ref, key, g: g || null, f };
+    }
+    return cache;
+  }
+
+  function settingsChanged() {
+    cfgVer++; cache.ref = null; lastReady = null; force = true; failedKey = null; skip.clear(); whyAt = 0;
+    if (/vip|resale|package/i.test(S.type)) log('resale_guard', 'vip_/_packages_/_resale_are_never_picked', 'err');
+    if (!qtyList(S.qty).some(q => q >= 1 && q <= 8)) log('qty_rank', 'quantity_must_be_1_to_8', 'err');
+  }
+
+  function startRun() {
+    if (offPage()) return;
+    runId++;
+    on = true; completed = false; doneAt = 0;
+    force = true; lastReady = null; failedKey = null; leftover = false; errors = 0; nextTry = 0; askedCode = false; whyAt = 0;
+    skip.clear(); cfgVer++; startedAt = clock();
+    status = 'watching';
+    persistTab(); syncUI();
+    watch();
+    step();
+  }
+  function stopRun(why) {
+    runId++;
+    on = false; status = why || 'idle';
+    watch();
+    persistTab(); syncUI();
+  }
+
+  const watcher = new MutationObserver(() => { if (on && !busy && performance.now() >= nextTry) step(); });
+  function watch() {
+    watcher.disconnect();
+    if (on && document.body) watcher.observe(document.body, { subtree: true, childList: true, attributes: true });
+    if (on && !looping) {
+      looping = true;
+      const loop = () => {
+        if (!on) { looping = false; return; }
+        if (!busy && performance.now() >= nextTry) step();
+        setTimeout(loop, 4);
+      };
+      setTimeout(loop, 4);
+    }
+  }
+
+  function describe(g) {
+    if (g.seats[0].ga) return 'ga_' + g.sec + '_x' + g.seats.length + '_$' + g.each.toFixed(2);
+    return 'sec_' + g.sec + '_row_' + g.row + '_seat_' + g.seats.map(s => s.seat).sort((a, b) => a - b).join(',') + '_$' + g.each.toFixed(2);
+  }
+  function explain(e, f) {
+    if (clock() - whyAt < 3000) return;
+    whyAt = clock();
+    say('watching', null);
+    let detail = '';
+    try { detail = Object.entries(e.why ? e.why(f) : {}).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => n + '_' + k.replace(/ /g, '_')).join('  '); } catch (err) {}
+    log('pool', 'no_match_yet' + (detail ? '  ' + detail : ''), 'scan');
+  }
+
+  function checkOffers() {
+    const e = engine();
+    if (!e || !e.offers) return;
+    const m = e.offers();
+    if (m) codes.update(m);
+    codes.tick(e.unlockedIds ? e.unlockedIds() : null);
+  }
+  let unlockedCount = 0;
+  setInterval(() => {
+    if (offPage() || (!on && !shown)) return;
+    try {
+      checkOffers();
+      if (codes.unlocked.size !== unlockedCount) {
+        unlockedCount = codes.unlocked.size;
+        log('offer_code', unlockedCount ? 'unlocked_offers=' + unlockedCount + '_->_cheaper_code_seats_first' : 'offer_locked', 'cfg');
+      }
+    } catch (e) {}
+  }, 300);
+
+  setInterval(() => {
+    if (!shown || on || busy || offPage()) return;
+    try { const e = engine(); if (e) { prepare(e); reserveButton(); } } catch (err) {}
+  }, 250);
+
+  function whenReservable(r, notBefore, id) {
+    return new Promise(res => {
+      let timer = 0, mo = null, over = false, has = false, told = false, asked = false;
+      const t0 = clock();
+      const finish = v => { if (over) return; over = true; if (mo) mo.disconnect(); clearInterval(timer); res(v); };
+      const check = () => {
+        if (over) return;
+        if (!alive(id)) return finish('off');
+        const n = r.got();
+        if (n < r.total) {
+          if (has) return finish('gone');
+          if (r.final || clock() - t0 > 3000) finish(n ? 'partial' : 'none');
+          return;
+        }
+        has = true;
+        if (notBefore && clock() < notBefore) return;
+        const b = reserveButton();
+        if (b) {
+          if (termsOpen()) {
+            if (!asked) { asked = true; say('accept_terms_on_page', null); alertUser('accept_the_terms_then_reserve_is_clicked'); }
+            return;
+          }
+          const path = location.pathname;
+          pendingTs = Date.now(); markPending(); persistTab();
+          b.click();
+          const before = new Set(messages().map(m => m.text));
+          return finish({ before, path, at: clock() });
+        }
+        if (!told && clock() - t0 > 4000) {
+          told = true;
+          say('reserve_not_found', null);
+          alertUser('seats_selected_but_no_reserve_button_yet_->_still_waiting');
+        }
+      };
+      mo = new MutationObserver(check);
+      mo.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'aria-disabled', 'class', 'style'] });
+      timer = setInterval(check, 4);
+      check();
+    });
+  }
+
+  async function answer(e, before, path, usedCode, id) {
+    const clicked = clock();
+    let t0 = clock(), emptySince = 0, waiting = false;
+    for (;;) {
+      if (location.pathname !== path || DONE_RE.test(location.href)) return 'sent';
+      if (!alive(id)) return 'off';
+      const fresh = messages().filter(m => !before.has(m.text));
+      if (fresh.some(m => STOP.test(m.text))) return 'stop';
+      const bc = usedCode && fresh.find(m => BAD_CODE.test(m.text));
+      if (bc) { const b = closeButton(bc.el); if (b) b.click(); return 'badcode'; }
+      if (humanCheck() || fresh.some(m => NEEDS_YOU.test(m.text))) {
+        if (!waiting) { waiting = true; say('needs_you', null); alertUser('human_check_or_sign_in_->_do_it,_then_i_continue'); }
+        t0 = clock(); emptySince = 0;
+        await sleep(100);
+        continue;
+      }
+      const gone = fresh.find(m => SEATS_GONE.test(m.text));
+      const bad = gone || fresh.find(m => ANY_ERROR.test(m.text));
+      if (bad) {
+        const b = closeButton(bad.el);
+        if (b) b.click();
+        log('dialog_fix', 'error_popup_closed', 'err');
+        await sleep(gone ? 300 : 0);
+        return gone ? 'rejected' : 'failed';
+      }
+      let has = true;
+      try { has = e.hasSelection(); } catch (err) {}
+      if (has) emptySince = 0;
+      else if (!emptySince) emptySince = clock();
+      else if (clock() - emptySince > 1500) return userClickAt > clicked ? 'off' : 'rejected';
+      const waited = clock() - t0;
+      if (waited > 60000 || (waited > 20000 && has && reserveButton())) return 'failed';
+      await sleep(50);
+    }
+  }
+
+  function retry(g, kind, id) {
+    if (!alive(id)) return;
+    if (kind === 'rejected') g.seats.forEach(s => skip.set(s.id, clock() + (s.ga ? 5000 : 60000)));
+    errors = kind === 'failed' ? errors + 1 : 0;
+    const wait = errors ? Math.min(30000, 1000 * 2 ** errors) : kind === 'rejected' ? 0 : 200;
+    nextTry = clock() + wait; failedKey = groupKey(g); force = true; leftover = true;
+    if (wait >= 1000) log('retry_guard', 'next_try_in_' + wait / 1000 + 's', 'err');
+    say('watching', null);
+  }
+
+  async function doSelect(e, g, id) {
+    const notBefore = e.name === 'classic' && e.hasSelection() ? clock() + 16 : 0;
+    const t0 = clock();
+    say('selecting', null);
+    const r = urgently(() => e.select(g));
+    emit('select', { label: describe(g) + '_in_' + (r.sentAt - t0).toFixed(1) + 'ms' });
+    const c = await whenReservable(r, notBefore, id);
+    if (c === 'off') return;
+    if (typeof c === 'string') {
+      const mine = g.seats.map(x => x.offerId).filter(o => codes.unlocked.has(o));
+      codeMisses = c === 'none' && mine.length ? codeMisses + 1 : 0;
+      if (codeMisses >= 2) { codeMisses = 0; codes.refuse(mine); }
+      log('verify', 'seats_not_held_(' + c + ')_->_next', 'err');
+      return retry(g, 'none', id);
+    }
+    status = 'reserve_sent'; emit('reserve'); setStatus();
+    const codeIds = [...new Set(g.seats.map(x => x.offerId))].filter(o => codes.unlocked.has(o));
+    const rv = await answer(e, c.before, c.path, codeIds.length > 0, id);
+    if (rv === 'sent') { checkDone(); if (alive(id) && !completed) stopRun('reserve_sent'); return; }
+    if (rv === 'off') return;
+    pendingTs = 0; clearPending(); persistTab();
+    if (rv === 'stop') { stopRun('stopped_limit_or_block'); alertUser('ticketmaster_shows_a_limit_or_block_message_->_check_the_page'); return; }
+    if (rv === 'badcode') { codes.refuse(codeIds); log('offer_code', 'code_needed_again', 'err'); return retry(g, 'none', id); }
+    log('reserve', rv === 'rejected' ? 'someone_else_got_them' : 'could_not_reserve', 'err');
+    retry(g, rv, id);
+  }
+
+  async function step() {
+    if (!on || busy || pageState() !== 'ok' || !document.body) return;
+    const id = runId;
+    busy = true;
+    try {
+      const e = engine();
+      if (!e) {
+        nextTry = clock() + 500;
+        say('waiting_for_seat_map', null);
+        if (clock() - startedAt > 10000 && clock() - whyAt > 5000) { whyAt = clock(); log('map_data', 'cannot_read_seat_map_yet', 'err'); }
+        return;
+      }
+      if (status === 'waiting_for_seat_map') say('watching', null);
+      const has = e.hasSelection();
+      if (!has) leftover = false;
+      if (!force && has && !leftover) return;
+      for (const [k, until] of skip) if (clock() > until) skip.delete(k);
+      if (codes.active()) checkOffers();
+      if (codes.needCode()) {
+        if (!askedCode) { askedCode = true; say('waiting_for_offer_code', null); alertUser('offer_locked_again_->_enter_your_code_on_the_page'); }
+        lastReady = null;
+        return;
+      }
+      if (askedCode) { askedCode = false; say('watching', null); }
+      const best = prepare(e);
+      if (!force && best === lastReady) { if (!best.g) explain(e, best.f); return; }
+      force = false; lastReady = best;
+      if (!best.g) { if (best.f) explain(e, best.f); return; }
+      await doSelect(e, best.g, id);
+    } catch (err) {
+      nextTry = clock() + 500; lastReady = null;
+      console.error('[nexus_]', err);
+    } finally {
+      busy = false;
+    }
   }
 
   function checkDone() {
     if (completed || !pendingTs) return;
     if (!DONE_RE.test(location.href)) return;
     if (Date.now() - pendingTs > PEND_TTL) { pendingTs = 0; persistTab(); return; }
-    completed = true; doneAt = Date.now(); pendingTs = 0; on = false; mapHold = false;
+    completed = true; doneAt = Date.now(); pendingTs = 0; on = false; runId++;
     clearPending(); persistTab();
     status = 'task_complete';
+    watch();
     playSiren(); flashTitle();
-    emit('done'); setStatus();
+    emit('done'); syncUI();
   }
+  setInterval(() => { if (pendingTs) checkDone(); }, 200);
   function flashTitle() {
     try {
       const base = document.title; let n = 0;
@@ -756,230 +1463,8 @@
     } catch (e) {}
   }
 
-  let busy = false, status = 'idle', lastScan = 0, lastStatusLog = '';
-  function active() { return on && pageState() === 'ok'; }
-  let lastPick = { key: '', ts: 0 };
-
-  function ensureQty() {
-    try {
-      const want = qtyList(S.qty);
-      for (const sel of document.getElementsByTagName('select')) {
-        const opts = [...sel.options];
-        if (!opts.length || !opts.every(o => /^\s*\d+(\s*tickets?)?\s*$/i.test(o.text))) continue;
-        const cur = parseInt((sel.options[sel.selectedIndex] || {}).text, 10);
-        if (want.includes(cur)) return;
-        for (const w of want) {
-          const o = opts.find(x => parseInt(x.text, 10) === w);
-          if (!o) continue;
-          const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
-          setter.call(sel, o.value);
-          sel.dispatchEvent(new Event('input', { bubbles: true }));
-          sel.dispatchEvent(new Event('change', { bubbles: true }));
-          return;
-        }
-      }
-    } catch (e) {}
-  }
-  let busySince = 0, rsvPending = false, rsvTries = 0, rsvTimer = 0, lastRsvPress = 0;
-  let picking = false, cartAt = 0, cartBusy = false, heldSeats = false, blockedKey = '', loggedIndexed = 0;
-  function finish(ms) {
-    rsvPending = false; clearTimeout(rsvTimer); rsvTimer = 0;
-    setTimeout(() => { busy = false; }, ms);
-  }
-  function pressReserve(rb) {
-    pendingTs = Date.now(); markPending(); persistTab();
-    lastRsvPress = pendingTs; heldSeats = false; mapHold = true; cartBusy = false;
-    pressBtn(rb); status = 'reserve_sent'; emit('reserve'); setStatus();
-  }
-
-  function tryReserve() {
-    clearTimeout(rsvTimer); rsvTimer = 0;
-    if (!rsvPending) return;
-    if (!active()) { rsvPending = false; busy = false; return; }
-    if (handlePopups()) { status = 'dismissed_dialog'; setStatus(); finish(ERR_COOLDOWN); return; }
-    const cart = cartSeats(30);
-    if (cart.some(c => !cardOk(c))) { mapPick = null; cartAt = 0; finish(ERR_COOLDOWN); return; }
-    if (mapPick && Date.now() - mapPick.ts < 400 && cart.length < mapPick.n && (cart.length || !anySelected())) { rsvTimer = setTimeout(tryReserve, 2); return; }
-    const rb = findReserve();
-    if (rb) { pressReserve(rb); finish(COOLDOWN); return; }
-    if (++rsvTries < 1000) rsvTimer = setTimeout(tryReserve, 2);
-    else { status = 'reserve_not_found'; log('reserve', 'button_not_found_->_next_listing', 'err'); setStatus(); mapPick = null; finish(ERR_COOLDOWN); }
-  }
-
-  function drop(list) {
-    for (const k of list) {
-      if (k.el.isConnected && (k.card || isSelected(k.el))) fire(k.el);
-      mine.delete(k.el);
-    }
-  }
-  async function probeSeats(m) {
-    picking = true;
-    let handed = false;
-    const done = [];
-    try {
-      status = 'verifying_seat'; setStatus();
-      for (const s of m.seats) {
-        if (!active()) return;
-        const had = new Set(cartSeats().map(c => c.key));
-        const k = { el: s.el, card: null };
-        fire(s.el); mine.add(s.el); done.push(k);
-        for (const t = Date.now(); !k.card && Date.now() - t < CARD_WAIT;) {
-          await sleep(10);
-          if (handlePopups()) { drop(done); return; }
-          k.card = cartSeats().find(c => !had.has(c.key) && (s.m.seat === null || +c.seat === s.m.seat)) || null;
-        }
-        if (k.card) {
-          s.m.row = k.card.row; lineRow.set(s.m.line, k.card.row);
-          if (!cardOk(k.card)) {
-            skipLine.add(s.m.line);
-            log('verify', 'wrong_seat_row_' + k.card.row + '_seat_' + k.card.seat + '_->_unselect', 'scan');
-            drop(done); return;
-          }
-          log('verify', 'ok_row_' + k.card.row + '_seat_' + k.card.seat, 'hit');
-        } else if (!isAll(S.price) || (!isAll(S.row) && !s.row)) {
-          log('verify', 'cannot_read_your_tickets_->_unselect', 'err');
-          drop(done); return;
-        }
-      }
-      mapPick = { ts: Date.now(), n: m.seats.length, els: m.seats.map(s => s.el) };
-      busySince = Date.now(); rsvPending = true; rsvTries = 0; handed = true;
-      tryReserve();
-    } catch (e) {
-      console.error('[nexus_] verify error', e);
-    } finally {
-      picking = false;
-      if (!handed) finish(ERR_COOLDOWN);
-    }
-  }
-
-  function reserveCart() {
-    const cart = cartSeats(60);
-    if (!cart.length) { blockedKey = ''; return false; }
-    const good = cart.every(cardOk) && mapWanted().list.includes(cart.length);
-    if (good) {
-      const rb = Date.now() - lastRsvPress > 1500 ? findReserve() : null;
-      if (rb) pressReserve(rb); else { status = 'seats_selected_waiting'; setStatus(); }
-      return true;
-    }
-    let dropped = false;
-    for (const el of mine) if (el.isConnected && isSelected(el)) { fire(el); dropped = true; }
-    mine.clear();
-    if (!dropped) {
-      const key = cart.map(c => c.key).join();
-      if (key !== blockedKey) { blockedKey = key; log('guard', 'your_tickets_does_not_match_filters_->_remove_those_seats', 'err'); }
-      status = 'cart_does_not_match_filters'; setStatus();
-    }
-    return true;
-  }
-
-  function runMap(m) {
-    if (m.kind === 'section') {
-      if (lastSecClick.ts && Date.now() - lastSecClick.ts < 20000 && resetMap()) {
-        lastSecClick = { key: '', ts: 0 };
-        busy = true; busySince = Date.now(); finish(80);
-        return;
-      }
-      let w = 0;
-      try { w = m.el.getBoundingClientRect().width; } catch (e) {}
-      if (w < 10) zoomIn();
-    }
-    busy = true; busySince = Date.now();
-    if (completed || doneAt) { completed = false; doneAt = 0; persistTab(); }
-    if (m.kind === 'section') {
-      visited.set(m.key, Date.now());
-      status = 'map_section'; setStatus();
-      emit('mapsec', { label: m.label });
-      lastSecClick = { key: m.key, ts: Date.now() };
-      fire(m.el);
-      finish(60);
-      return;
-    }
-    noteTry(m.key);
-    status = 'map_seats'; setStatus();
-    emit('mapseat', { label: m.label, q: m.q });
-    ensureQty();
-    lastSecClick = { key: '', ts: 0 };
-    if (m.verify) { probeSeats(m); return; }
-    for (const s of m.seats) { fire(s.el); mine.add(s.el); }
-    mapPick = { ts: Date.now(), n: m.seats.length, els: m.seats.map(s => s.el) };
-    rsvPending = true; rsvTries = 0;
-    tryReserve();
-  }
-
-  function scan() {
-    if (pendingTs) checkDone();
-    if (!active()) return;
-    lastScan = Date.now();
-    if (picking) return;
-    if (busy) {
-      if (rsvPending) tryReserve();
-      else if (handlePopups()) { status = 'dismissed_dialog'; setStatus(); finish(ERR_COOLDOWN); }
-      if (busy && Date.now() - busySince > 4000) { busy = false; rsvPending = false; mapPick = null; }
-      return;
-    }
-    if (handlePopups()) { status = 'dismissed_dialog'; setStatus(); cartAt = 0; return; }
-
-    if (mapHold) {
-      if (pendingTs && Date.now() - pendingTs < HOLD_MS) {
-        if (Date.now() - cartAt >= 150) {
-          cartAt = Date.now();
-          const cart = cartSeats();
-          if (cart.length) {
-            heldSeats = true;
-            if (Date.now() - lastRsvPress > 2500 && cart.every(cardOk)) { const rb = findReserve(); if (rb) { lastRsvPress = Date.now(); pressBtn(rb); log('reserve', 'pressed_again_same_seats', 'hit'); } }
-          } else if (heldSeats) mapHold = false;
-        }
-        status = 'waiting_for_checkout'; setStatus();
-        return;
-      }
-      mapHold = false; mapPick = null;
-    }
-    if (seatById.size + seatByKey.size !== loggedIndexed) {
-      loggedIndexed = seatById.size + seatByKey.size;
-      log('map_data', 'ids=' + seatById.size + '_seat_keys=' + seatByKey.size, 'cfg');
-    }
-    if (Date.now() - cartAt >= 120) { cartAt = Date.now(); cartBusy = reserveCart(); }
-    if (cartBusy) return;
-
-    const listOk = isAll(S.seat);
-    const c = listOk ? bestCandidate() : null;
-    if (c) {
-      busy = true; busySince = Date.now();
-      noteTry(c.key);
-      if (completed || doneAt) { completed = false; doneAt = 0; persistTab(); }
-      status = 'selecting'; setStatus();
-      emit('select', { label: c.label });
-      ensureQty();
-      if (!(lastPick.key === c.key && Date.now() - lastPick.ts < 4000 && findReserve())) c.el.click();
-      lastPick = { key: c.key, ts: Date.now() };
-      mapPick = null;
-      rsvPending = true; rsvTries = 0;
-      if (CLICK_DELAY > 0) rsvTimer = setTimeout(tryReserve, CLICK_DELAY);
-      else tryReserve();
-      return;
-    }
-    if (MAP_ENABLED && Date.now() - mapAt >= 25) {
-      mapAt = Date.now();
-      const m = mapCandidate();
-      if (m) { runMap(m); return; }
-    }
-    status = listOk && advanceList() ? 'scanning_list' : 'watching'; setStatus();
-  }
-  let sched = false;
-  const runScan = () => { sched = false; scan(); };
-  const schedule = () => {
-    if (sched) return;
-    sched = true;
-    const gap = document.readyState === 'complete' ? MIN_GAP_READY : MIN_GAP_LOADING;
-    const w = gap - (Date.now() - lastScan);
-    if (w <= 0) queueMicrotask(runScan); else setTimeout(runScan, w);
-  };
-
-  const mo = new MutationObserver(() => { if (on || pendingTs) schedule(); });
-  mo.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'disabled', 'aria-disabled', 'fill', 'style', 'data-statuses'] });
-  setInterval(scan, TICK);
-
   const host = document.createElement('div');
+  host.setAttribute('data-nxs', '1');
   host.style.cssText = 'all:initial;position:fixed;z-index:2147483647;display:block;';
   let root = null, uiReady = false, lg = null;
   const $ = id => root.getElementById(id);
@@ -1059,9 +1544,11 @@ button:disabled{opacity:.3;cursor:not-allowed}
       seat_: 4,5 | 1-15<br>
       price_: 43 | 40-45 | -50<br>
       quantity_: 2 | 3,2,1 | 1-5 (biggest first, exact count only)<br>
-      seat_ filled = exact seats from the map only, one row (14-15 with qty 2 = both)<br>
+      seat_ filled = only those seat numbers (14-15 with qty 2 = both)<br>
+      row_: add front for closest row first (front | 1-10,front), otherwise cheapest first<br>
       press enter to apply a value, empty = all<br>
-      nothing is skipped (resale, vip, platinum all get carted)<br>
+      resale and vip / packages are never picked, platinum only if type_ allows it<br>
+      run = one set of seats, then it stops. alt+s = run<br>
       always off after a refresh, inactive on checkout urls<br>
       alt+z hides / shows this panel, &#8211; minimizes it
     </div>
@@ -1081,7 +1568,7 @@ button:disabled{opacity:.3;cursor:not-allowed}
         if (e.key === 'Enter') {
           const v = inp.value.trim();
           S[k] = v ? v : (k === 'qty' ? '2' : 'all');
-          inp.value = S[k]; persistTab(); clearAttempts(); emit('config', k); inp.blur();
+          inp.value = S[k]; persistTab(); emit('config', k); settingsChanged(); inp.blur();
         }
       });
       inp.addEventListener('blur', () => { inp.value = S[k]; });
@@ -1091,16 +1578,13 @@ button:disabled{opacity:.3;cursor:not-allowed}
     $('p').addEventListener('keyup', e => e.stopPropagation());
 
     $('pw').addEventListener('change', e => {
-      on = e.target.checked; status = on ? 'watching' : 'idle';
-      cartBusy = false; cartAt = 0; mine.clear();
-      if (!on) { pendingTs = 0; mapHold = false; clearPending(); }
-      persistTab(); syncUI(); schedule();
+      if (e.target.checked) startRun(); else stopRun('idle');
     });
     $('mn').addEventListener('click', () => { minimized = !minimized; persistTab(); applyMin(); });
-    $('rs').addEventListener('click', () => { S = Object.assign({}, DEFAULTS); persistTab(); clearAttempts(); syncUI(); emit('config', '*'); });
+    $('rs').addEventListener('click', () => { S = Object.assign({}, DEFAULTS); persistTab(); syncUI(); emit('config', '*'); settingsChanged(); });
     $('cp').addEventListener('click', () => { GM_setValue('nexus_clip', JSON.stringify(S)); status = 'mutation_copied'; setStatus(); });
     $('pa').addEventListener('click', () => {
-      try { const c = JSON.parse(GM_getValue('nexus_clip', 'null')); if (c) { S = Object.assign({}, DEFAULTS, c); persistTab(); clearAttempts(); syncUI(); emit('config', '*'); status = 'mutation_pasted'; setStatus(); } } catch (e) {}
+      try { const c = JSON.parse(GM_getValue('nexus_clip', 'null')); if (c) { S = Object.assign({}, DEFAULTS, c); persistTab(); syncUI(); emit('config', '*'); settingsChanged(); status = 'mutation_pasted'; setStatus(); } } catch (e) {}
     });
     try { GM_addValueChangeListener('nexus_clip', refreshPaste); } catch (e) {}
     $('sn').addEventListener('click', () => { soundOn = !soundOn; try { GM_setValue('nexus_snd', soundOn); } catch (e) {} snLabel(); if (soundOn) audio(); });
@@ -1140,7 +1624,7 @@ button:disabled{opacity:.3;cursor:not-allowed}
     if (uiReady) { const st = $('st'); st.textContent = t; st.className = completed ? 'ok' : ''; }
     if (on && ps === 'ok' && status !== lastStatusLog) {
       lastStatusLog = status;
-      if (!/^(selecting|reserve_sent|task_complete|map_seats|map_section|verifying_seat)$/.test(status)) log('nexus', status, /not_found/.test(status) ? 'err' : 'scan');
+      if (!/^(selecting|reserve_sent|task_complete)$/.test(status)) log('nexus', status, /not_found/.test(status) ? 'err' : 'scan');
     }
   }
 
@@ -1231,23 +1715,23 @@ button:disabled{opacity:.3;cursor:not-allowed}
     tick(tag + style, style);
     if (!logTimer) logTimer = setTimeout(flushLog, 33);
   }
-  function flushLog() { logTimer = 0; if (shown && uiReady && lg) { lg.innerHTML = logBuf.join(''); lg.scrollTop = lg.scrollHeight; } }
+  function flushLog() { logTimer = 0; if (shown && uiReady && lg) { setHTML(lg, logBuf.join('')); lg.scrollTop = lg.scrollHeight; } }
   function hb(tag, msg) { const n = Date.now(); if (n - hbAt < 450) return; hbAt = n; log(tag, msg, 'scan'); }
   const MODMAP = { type: 'type_match', section: 'sec_parse', row: 'row_parse', seat: 'seat_parse', price: 'price_range', qty: 'qty_rank' };
   function emit(kind, d) {
     if (kind === 'config') log(d === '*' ? 'config' : (MODMAP[d] || d), d === '*' ? 'reset_to_defaults' : d + '_set_to_' + S[d], 'cfg');
-    else if (kind === 'select') log('select', (d && d.label ? d.label : 'listing') + '_qty_' + qtyList(S.qty)[0], 'hit');
-    else if (kind === 'mapsec') log('map', (d && d.label ? d.label : 'section') + '_available_->_open', 'hit');
-    else if (kind === 'mapseat') log('map', (d && d.label ? d.label : 'seats') + '_qty_' + (d && d.q), 'hit');
+    else if (kind === 'select') log('select', d.label, 'hit');
     else if (kind === 'reserve') log('reserve', 'pressed_->_waiting_for_checkout', 'hit');
-    else if (kind === 'error') log('dialog_fix', 'error_popup_closed_->_keep_selecting', 'err');
-    else if (kind === 'confirm') log('dialog_fix', 'dialog_cleared', 'hit');
-    else if (kind === 'ban') log('retry_guard', 'listing_rests_2.5s_after_2_tries', 'err');
     else if (kind === 'done') { log('cleared', 'checkout_reached', 'hit'); log('reserved', 'task_complete', 'hit'); log('siren', 'playing_3s', 'hit'); }
   }
 
   addEventListener('keydown', e => {
-    if (!offPage() && e.code === 'KeyZ' && e.altKey && !e.ctrlKey && !e.metaKey && !e.repeat) {
+    if (!offPage() && shown && e.code === 'KeyS' && e.altKey && !e.ctrlKey && !e.metaKey && !e.repeat) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (!on) startRun();
+      return;
+    }
+    if (!offPage() && (e.code === 'KeyZ' || String(e.key).toLowerCase() === 'z') && e.altKey && !e.ctrlKey && !e.metaKey && !e.repeat) {
       e.preventDefault(); e.stopImmediatePropagation();
       try { audio(); } catch (x) {}
       toggle();
@@ -1261,7 +1745,7 @@ button:disabled{opacity:.3;cursor:not-allowed}
     mount(); host.style.display = 'block'; place(); applyMin(); syncUI(); refreshPaste(); flushLog();
   }
   function toggle() {
-    shown = !shown;
+    shown = !(shown && host.isConnected && host.style.display !== 'none');
     if (shown) show(); else host.style.display = 'none';
     persistTab();
   }
@@ -1277,23 +1761,33 @@ button:disabled{opacity:.3;cursor:not-allowed}
     lastHref = location.href;
     checkDone();
     if (offPage()) {
-      on = false; mapHold = false; rsvPending = false; busy = false; host.style.display = 'none'; persistTab();
+      stopRun('idle'); host.style.display = 'none';
       return;
     }
-    if (moved) { lineRow.clear(); skipLine.clear(); seatById.clear(); seatByKey.clear(); mine.clear(); }
+    if (moved) settingsChanged();
     if (shown) show();
-    syncUI(); schedule();
+    syncUI();
   };
   setInterval(hrefChanged, 200);
   addEventListener('popstate', hrefChanged);
   addEventListener('hashchange', hrefChanged);
   addEventListener('resize', () => { if (shown) place(); });
 
-  try { console.log('[nexus_] v7.0 loaded - press alt+z to show / hide the panel'); } catch (e) {}
-  log('nexus', 'v7.0_online', 'cfg');
-  log('modules', 'resale_guard type_match sec_parse row_parse seat_parse price_range qty_rank exact_map_seats', 'cfg');
+  try { console.log('[nexus_] v8.1 loaded - press alt+z to show / hide the panel'); } catch (e) {}
+  log('nexus', 'v8.1_online', 'cfg');
+  log('modules', 'resale_guard type_match sec_parse row_parse seat_parse price_range qty_rank direct_seat_data', 'cfg');
   if (shown) show();
   if (completed) status = 'task_complete';
   checkDone();
-  schedule();
+  try { GM_registerMenuCommand('show / hide nexus_ panel', () => { audio(); toggle(); }); } catch (e) {}
+  } catch (err) {
+    console.error('[nexus_] startup failed', err);
+    const tell = () => {
+      const d = document.createElement('div');
+      d.textContent = 'nexus_ could not start: ' + (err && err.message);
+      d.style.cssText = 'position:fixed;left:12px;top:12px;z-index:2147483647;background:#000;color:#ff4d4d;border:1px solid #ff4d4d;padding:10px;font:14px monospace;max-width:420px';
+      document.documentElement.appendChild(d);
+    };
+    if (document.readyState === 'loading') addEventListener('DOMContentLoaded', tell); else tell();
+  }
 })();
